@@ -191,6 +191,16 @@ export class PoolScene3D {
   private deflectLine!: THREE.Line;
   private deflectLineMat!: THREE.LineDashedMaterial;
   private ghostRing!: THREE.Mesh;
+  private ghostRingMat!: THREE.MeshBasicMaterial;
+  private lastAimGuide: {
+    distance: number;
+    targetBallId: number | null;
+    hitX: number;
+    hitZ: number;
+    hitCushion: boolean;
+    hitPocketIndex: number | null;
+    targetPocketIndex: number | null;
+  } | null = null;
   private handHalo!: THREE.Mesh;
   private handHaloMat!: THREE.MeshBasicMaterial;
   private kitchenZone!: THREE.Mesh;
@@ -466,6 +476,7 @@ export class PoolScene3D {
               h: Math.round(this.container.clientHeight || window.innerHeight),
             },
             ballCount: this.ballsState.filter((b) => !b.pocketed).length,
+            aimGuide: this.lastAimGuide,
             trajectoryAssist: this.trajectoryAssist,
             power: this.power,
             spin: { ...this.spin },
@@ -1215,7 +1226,7 @@ export class PoolScene3D {
     this.scene.add(this.cueGroup);
   }
 
-  /** Build crisp short aiming line, subtle dashed object-ball & cushion prediction lines, and minimal contact dot */
+  /** Build full-length primary aiming line, distinct dashed target & bank-rebound trajectories, and subtle endpoint dot */
   private buildAimingGuides(): void {
     this.aimGroup = new THREE.Group();
 
@@ -1223,20 +1234,28 @@ export class PoolScene3D {
     aimGeo.setAttribute('position', new THREE.BufferAttribute(this.aimLinePositions, 3));
     this.aimLine = new THREE.Line(
       aimGeo,
-      new THREE.LineBasicMaterial({ color: '#f5f0e6', transparent: true, opacity: 0.56 }),
+      new THREE.LineBasicMaterial({
+        color: '#f7f3eb',
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+      }),
     );
+    this.aimLine.renderOrder = 4;
     this.aimGroup.add(this.aimLine);
 
     const objGeo = new THREE.BufferGeometry();
     objGeo.setAttribute('position', new THREE.BufferAttribute(this.objLinePositions, 3));
     this.objLineMat = new THREE.LineDashedMaterial({
-      color: '#e6c882',
+      color: '#e8cb84',
       transparent: true,
-      opacity: 0.65,
-      dashSize: 0.032,
+      opacity: 0.72,
+      dashSize: 0.036,
       gapSize: 0.022,
+      depthWrite: false,
     });
     this.objLine = new THREE.Line(objGeo, this.objLineMat);
+    this.objLine.renderOrder = 4;
     this.aimGroup.add(this.objLine);
 
     const defGeo = new THREE.BufferGeometry();
@@ -1244,26 +1263,30 @@ export class PoolScene3D {
     this.deflectLineMat = new THREE.LineDashedMaterial({
       color: '#a8d6f0',
       transparent: true,
-      opacity: 0.42,
-      dashSize: 0.026,
-      gapSize: 0.022,
+      opacity: 0.56,
+      dashSize: 0.028,
+      gapSize: 0.024,
+      depthWrite: false,
     });
     this.deflectLine = new THREE.Line(defGeo, this.deflectLineMat);
+    this.deflectLine.renderOrder = 4;
     this.aimGroup.add(this.deflectLine);
 
-    // Subtle minimal contact dot shown only on object-ball collisions when Trajectory Assistance is ON
+    // Subtle crisp endpoint marker (tiny dot-ring, never oversized) tinted to collision type
+    this.ghostRingMat = new THREE.MeshBasicMaterial({
+      color: '#f7f3eb',
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
     this.ghostRing = new THREE.Mesh(
-      new THREE.RingGeometry(BALL_RADIUS * 0.24, BALL_RADIUS * 0.34, 24),
-      new THREE.MeshBasicMaterial({
-        color: '#f5f0e6',
-        transparent: true,
-        opacity: 0.46,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
+      new THREE.RingGeometry(BALL_RADIUS * 0.16, BALL_RADIUS * 0.30, 24),
+      this.ghostRingMat,
     );
     this.ghostRing.rotation.x = -Math.PI / 2;
-    this.ghostRing.position.y = TABLE_SURFACE_Y + 0.004;
+    this.ghostRing.position.y = TABLE_SURFACE_Y + 0.0055;
+    this.ghostRing.renderOrder = 5;
     this.aimGroup.add(this.ghostRing);
 
     this.scene.add(this.aimGroup);
@@ -2142,56 +2165,69 @@ export class PoolScene3D {
     // 3. Aiming prediction lines (hidden when AI is thinking or cue is mid-strike)
     if (this.isAITurn || this.phase === 'shooting') {
       this.aimGroup.visible = false;
+      this.lastAimGuide = null;
       return;
     }
 
-    const pred = predictShotGuide(this.ballsState, this.aimAngle, 3.2, this.spin);
+    const pred = predictShotGuide(this.ballsState, this.aimAngle, undefined, this.spin);
     if (!pred) {
       this.aimGroup.visible = false;
+      this.lastAimGuide = null;
       return;
     }
 
+    this.lastAimGuide = {
+      distance: Number(pred.distance.toFixed(4)),
+      targetBallId: pred.targetBallId,
+      hitX: Number(pred.hitX.toFixed(4)),
+      hitZ: Number(pred.hitZ.toFixed(4)),
+      hitCushion: pred.hitCushion,
+      hitPocketIndex: pred.hitPocketIndex,
+      targetPocketIndex: pred.targetPocketIndex,
+    };
+
     this.aimGroup.visible = true;
-    const y = TABLE_SURFACE_Y + 0.0045;
-    const guideScale = Math.max(0.45, Math.min(1.0, this.guidelineLength));
+    const y = TABLE_SURFACE_Y + 0.0048;
+    const guideScale = Math.max(0.35, Math.min(1.0, this.guidelineLength));
 
-    // Professional short aiming guideline: ends at first collision OR compact preview cap (never crosses the whole table!)
-    const maxMainLen = 0.92 * guideScale;
-    const rawMainDist = Math.hypot(pred.hitX - pred.cueStartX, pred.hitZ - pred.cueStartZ);
-    const mainDirX = rawMainDist > 1e-5 ? (pred.hitX - pred.cueStartX) / rawMainDist : dirX;
-    const mainDirZ = rawMainDist > 1e-5 ? (pred.hitZ - pred.cueStartZ) / rawMainDist : dirZ;
-    const clampedMainDist = Math.min(rawMainDist, maxMainLen);
-    const reachedHit = rawMainDist <= maxMainLen + 0.005;
-
+    // Full-length physics-accurate primary aiming guideline:
+    // ALWAYS starts at cue ball center and runs dynamically to the first object-ball collision,
+    // pocket mouth, or playable cushion boundary — never arbitrarily shortened or piercing obstacles.
     this.aimLinePositions[0] = pred.cueStartX;
     this.aimLinePositions[1] = y;
     this.aimLinePositions[2] = pred.cueStartZ;
-    this.aimLinePositions[3] = pred.cueStartX + mainDirX * clampedMainDist;
+    this.aimLinePositions[3] = pred.hitX;
     this.aimLinePositions[4] = y;
-    this.aimLinePositions[5] = pred.cueStartZ + mainDirZ * clampedMainDist;
+    this.aimLinePositions[5] = pred.hitZ;
     this.aimLine.geometry.attributes.position.needsUpdate = true;
 
-    // When Trajectory Assistance is OFF, show only the cue stick, cue ball, and short thin primary aim line
-    if (!this.trajectoryAssist || !reachedHit) {
-      this.ghostRing.visible = false;
+    // Subtle clearly visible endpoint marker at the exact collision/boundary/pocket point
+    this.ghostRing.position.set(pred.hitX, y + 0.001, pred.hitZ);
+    this.ghostRing.visible = true;
+    if (pred.hitPocketIndex !== null) {
+      this.ghostRingMat.color.set('#7be0a7');
+    } else if (pred.hitCushion) {
+      this.ghostRingMat.color.set('#a8d6f0');
+    } else {
+      this.ghostRingMat.color.set('#f7f3eb');
+    }
+
+    // When Trajectory Assistance is OFF, keep the full-length primary line + minimal endpoint dot only
+    if (!this.trajectoryAssist) {
       this.objLine.visible = false;
       this.deflectLine.visible = false;
       return;
     }
 
-    // Minimal subtle contact dot ONLY on object-ball impact (no floating circles on empty rails)
-    this.ghostRing.position.set(pred.hitX, y + 0.001, pred.hitZ);
-    this.ghostRing.visible = pred.targetBallId !== null;
-
     if (pred.targetBallId !== null) {
-      // Short distinct dashed object-ball target path clipped strictly at obstacles/rails/pockets
+      // Distinct dashed target-ball trajectory from actual collision geometry
       const rawObjLen = Math.hypot(
         pred.targetEndX - pred.targetStartX,
         pred.targetEndZ - pred.targetStartZ,
       );
-      const clampedObjLen = Math.min(rawObjLen, Math.max(0.14, 0.34 * guideScale));
+      const clampedObjLen = Math.min(rawObjLen, Math.max(0.28, 1.65 * guideScale));
       this.objLine.visible = clampedObjLen > 0.015;
-      this.objLineMat.color.set(pred.targetPocketIndex !== null ? '#7be0a7' : '#e6c882');
+      this.objLineMat.color.set(pred.targetPocketIndex !== null ? '#7be0a7' : '#e8cb84');
       this.objLinePositions[0] = pred.targetStartX;
       this.objLinePositions[1] = y;
       this.objLinePositions[2] = pred.targetStartZ;
@@ -2201,9 +2237,9 @@ export class PoolScene3D {
       this.objLine.geometry.attributes.position.needsUpdate = true;
       this.objLine.computeLineDistances();
 
-      // Short subtle cue deflection preview
+      // Subtle dashed cue-ball stun deflection path after impact
       const rawDefLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
-      const clampedDefLen = Math.min(rawDefLen, 0.18 * guideScale);
+      const clampedDefLen = Math.min(rawDefLen, Math.max(0.16, 0.52 * guideScale));
       this.deflectLine.visible = clampedDefLen > 0.025;
       this.deflectLineMat.color.set('#9cd6bd');
       this.deflectLinePositions[0] = pred.hitX;
@@ -2214,12 +2250,12 @@ export class PoolScene3D {
       this.deflectLinePositions[5] = pred.hitZ + pred.deflectDirZ * clampedDefLen;
       this.deflectLine.geometry.attributes.position.needsUpdate = true;
       this.deflectLine.computeLineDistances();
-    } else {
+    } else if (pred.hitCushion) {
       this.objLine.visible = false;
-      // Short dashed cushion rebound preview only when the main line reaches the rail
+      // Single accurate dashed bank-shot cushion rebound preview (never noisy multiple rebounds)
       const rawRebLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
-      const clampedRebLen = Math.min(rawRebLen, 0.24 * guideScale);
-      this.deflectLine.visible = pred.hitCushion && clampedRebLen > 0.025;
+      const clampedRebLen = Math.min(rawRebLen, Math.max(0.32, 1.45 * guideScale));
+      this.deflectLine.visible = clampedRebLen > 0.025;
       this.deflectLineMat.color.set('#a8d6f0');
       this.deflectLinePositions[0] = pred.hitX;
       this.deflectLinePositions[1] = y;
@@ -2229,6 +2265,10 @@ export class PoolScene3D {
       this.deflectLinePositions[5] = pred.hitZ + pred.deflectDirZ * clampedRebLen;
       this.deflectLine.geometry.attributes.position.needsUpdate = true;
       this.deflectLine.computeLineDistances();
+    } else {
+      // Clean direct pocket shot: primary line ends right at the pocket capture marker
+      this.objLine.visible = false;
+      this.deflectLine.visible = false;
     }
   }
 

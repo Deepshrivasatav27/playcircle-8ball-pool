@@ -513,8 +513,10 @@ function traceBallRay(
     const perpSq = ocX * ocX + ocZ * ocZ - proj * proj;
     if (perpSq < rSq) {
       const thc = Math.sqrt(rSq - perpSq);
-      const t = proj - thc;
-      if (t > 0.001 && t < bestT) {
+      const tRaw = proj - thc;
+      // Handle frozen/touching balls cleanly while ignoring balls behind the cue ball
+      const t = tRaw >= 0 ? tRaw : proj > 0 && ocX * ocX + ocZ * ocZ <= rSq + 1e-5 ? 0.0001 : -1;
+      if (t > 1e-5 && t < bestT) {
         bestT = t;
         ballId = b.id;
         hitCushion = false;
@@ -578,6 +580,36 @@ function traceBallRay(
     }
   }
 
+  // 4. Fallback clamp: never allow the aiming line to extend outside playable table boundaries
+  //    (e.g., when a ray threads just past a pocket jaw opening without triggering capture).
+  if (ballId === null && pocketIndex === null) {
+    const endX = originX + dirX * bestT;
+    const endZ = originZ + dirZ * bestT;
+    if (endX < railMinX || endX > railMaxX || endZ < railMinZ || endZ > railMaxZ) {
+      let clampT = bestT;
+      if (Math.abs(dirX) > 1e-6) {
+        const tx = dirX > 0 ? (railMaxX - originX) / dirX : (railMinX - originX) / dirX;
+        if (tx > 1e-5 && tx < clampT) {
+          clampT = tx;
+          cushionNormalX = dirX > 0 ? -1 : 1;
+          cushionNormalZ = 0;
+        }
+      }
+      if (Math.abs(dirZ) > 1e-6) {
+        const tz = dirZ > 0 ? (railMaxZ - originZ) / dirZ : (railMinZ - originZ) / dirZ;
+        if (tz > 1e-5 && tz < clampT) {
+          clampT = tz;
+          cushionNormalX = 0;
+          cushionNormalZ = dirZ > 0 ? -1 : 1;
+        }
+      }
+      if (clampT < bestT) {
+        bestT = clampT;
+        hitCushion = true;
+      }
+    }
+  }
+
   return {
     t: bestT,
     x: originX + dirX * bestT,
@@ -597,7 +629,7 @@ function traceBallRay(
 export function predictShotGuide(
   balls: BallState[],
   angle: number,
-  maxDistance = 3.2,
+  maxDistance = Math.hypot(HALF_LENGTH * 2, HALF_WIDTH * 2) + 0.5,
   spin?: { x: number; y: number },
 ): AimPrediction | null {
   const cue = balls.find((b) => b.id === 0);
@@ -638,7 +670,7 @@ export function predictShotGuide(
       targetDirX,
       targetDirZ,
       [0, target.id],
-      0.72,
+      1.85,
     );
     targetEndX = targetTrace.x;
     targetEndZ = targetTrace.z;
@@ -659,7 +691,7 @@ export function predictShotGuide(
         deflectDirX,
         deflectDirZ,
         [0, target.id],
-        0.34,
+        0.62,
       );
       deflectEndX = defTrace.x;
       deflectEndZ = defTrace.z;
@@ -689,7 +721,7 @@ export function predictShotGuide(
       deflectDirX,
       deflectDirZ,
       [0],
-      0.56,
+      1.6,
     );
     deflectEndX = reboundTrace.x;
     deflectEndZ = reboundTrace.z;

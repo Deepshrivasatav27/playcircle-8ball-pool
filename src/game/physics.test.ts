@@ -163,3 +163,72 @@ test('powerToInitialSpeed matches applyCueStrike applied velocity exactly', () =
   const actualSpeed = Math.hypot(balls[0].vx, balls[0].vz);
   assert.ok(Math.abs(actualSpeed - powerToInitialSpeed(power)) < 1e-9);
 });
+
+test('predictShotGuide reaches nearby and opposite-end distant target balls accurately', () => {
+  const near = [makeBall(0, -0.5, 0), makeBall(1, -0.35, 0)];
+  const gNear = predictShotGuide(near, 0);
+  assert.ok(gNear && gNear.targetBallId === 1);
+  assert.ok(Math.abs(gNear.distance - (0.15 - BALL_RADIUS * 2)) < 0.002);
+
+  const far = [makeBall(0, -HALF_LENGTH + 0.12, 0), makeBall(2, HALF_LENGTH - 0.12, 0)];
+  const gFar = predictShotGuide(far, 0);
+  assert.ok(gFar && gFar.targetBallId === 2, 'Primary line must reach ball at opposite end of table');
+  assert.ok(gFar.distance > 2.1, `Expected distance > 2.1m across table, got ${gFar.distance}`);
+  assert.ok(Math.abs(gFar.hitX - (HALF_LENGTH - 0.12 - BALL_RADIUS * 2)) < 0.002);
+});
+
+test('predictShotGuide handles balls near all four cushions without extending outside table', () => {
+  const railInset = BALL_RADIUS + 0.005;
+  const cases = [
+    { name: 'right', ball: makeBall(1, HALF_LENGTH - railInset, 0.2), angle: 0 },
+    { name: 'left', ball: makeBall(2, -HALF_LENGTH + railInset, -0.2), angle: Math.PI },
+    { name: 'bottom', ball: makeBall(3, 0.4, HALF_WIDTH - railInset), angle: Math.PI / 2 },
+    { name: 'top', ball: makeBall(4, -0.4, -HALF_WIDTH + railInset), angle: -Math.PI / 2 },
+  ];
+
+  for (const c of cases) {
+    const cue = c.name === 'right' || c.name === 'left' ? makeBall(0, 0, c.ball.z) : makeBall(0, c.ball.x, 0);
+    const guide = predictShotGuide([cue, c.ball], c.angle);
+    assert.ok(guide, `Expected guide for ${c.name} cushion ball`);
+    assert.equal(guide!.targetBallId, c.ball.id, `Expected to hit ${c.name} cushion ball`);
+    assert.ok(Math.abs(guide!.hitX) <= HALF_LENGTH - BALL_RADIUS + 0.001);
+    assert.ok(Math.abs(guide!.hitZ) <= HALF_WIDTH - BALL_RADIUS + 0.001);
+  }
+});
+
+test('predictShotGuide never extends past playable table bounds when aiming near pocket jaws', () => {
+  const cue = makeBall(0, 0, 0);
+  // Sweep across 360 angles including all 6 pocket jaws and corner approaches
+  for (let i = 0; i < 360; i++) {
+    const angle = (i * Math.PI) / 180;
+    const guide = predictShotGuide([cue], angle);
+    assert.ok(guide);
+    if (guide!.hitPocketIndex === null) {
+      assert.ok(
+        Math.abs(guide!.hitX) <= HALF_LENGTH - BALL_RADIUS + 0.002 &&
+          Math.abs(guide!.hitZ) <= HALF_WIDTH - BALL_RADIUS + 0.002,
+        `Aim line escaped table at angle=${i}°: (${guide!.hitX}, ${guide!.hitZ})`,
+      );
+    }
+  }
+});
+
+test('predictShotGuide target trajectory matches actual cut-shot collision direction', () => {
+  const balls = [
+    makeBall(0, -0.5, 0),
+    makeBall(5, 0.05, BALL_RADIUS * 0.9), // angled cut shot
+    makeBall(6, 0.65, 0.02),
+  ];
+  const guide = predictShotGuide(balls, 0);
+  assert.ok(guide && guide.targetBallId === 5);
+
+  const sim = executeShotDeterministic(balls, { angle: 0, power: 0.42, spin: { x: 0, y: 0 } });
+  assert.equal(sim.firstContactBallId, 5);
+  const moved5 = sim.balls.find((b) => b.id === 5)!;
+  const moveDx = moved5.x - 0.05;
+  const moveDz = moved5.z - BALL_RADIUS * 0.9;
+  const moveLen = Math.hypot(moveDx, moveDz);
+  assert.ok(moveLen > 0.05, 'Target ball should move appreciably after cut shot');
+  const dot = (moveDx / moveLen) * guide!.targetDirX + (moveDz / moveLen) * guide!.targetDirZ;
+  assert.ok(dot > 0.96, `Predicted target dir must align with real impact dir (dot=${dot})`);
+});

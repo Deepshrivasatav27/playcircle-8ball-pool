@@ -724,16 +724,19 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </div>
 
               <div className="pt-4 border-t border-white/10">
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-[#f3efe6]">Aim Guideline Length</span>
+                <div className="flex justify-between text-sm mb-1">
+                  <span className="text-[#f3efe6]">Trajectory Preview Length</span>
                   <span className="font-mono-num text-[#d4af6a]">
                     {Math.round(settings.guidelineLength * 100)}%
                   </span>
                 </div>
+                <div className="text-[11px] text-[#949a97] mb-1.5">
+                  Target &amp; bank rebound length — primary line always reaches the first hit
+                </div>
                 <input
                   type="range"
-                  aria-label="Aim guideline length"
-                  min={25}
+                  aria-label="Trajectory preview length"
+                  min={35}
                   max={100}
                   value={Math.round(settings.guidelineLength * 100)}
                   onChange={(e) => onUpdateSettings({ guidelineLength: Number(e.target.value) / 100 })}
