@@ -533,6 +533,7 @@ export const PlayingHUD: React.FC<PlayingHUDProps> = ({
     { id: 'standard', label: t(language, 'camera3d') },
     { id: 'precision', label: t(language, 'cameraPrecision') },
     { id: 'topdown', label: t(language, 'cameraTop') },
+    { id: 'follow', label: t(language, 'cameraFollow') },
   ];
 
   const isOrbitAvailable = cameraMode !== 'topdown' && !isPlacement;

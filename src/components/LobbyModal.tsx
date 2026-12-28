@@ -819,20 +819,95 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-4 border-t border-white/10">
-                <div>
-                  <div className="text-sm font-semibold text-white">Audio &amp; Procedural SFX</div>
-                  <div className="text-xs text-[#9ec0ea]">Cue strikes, phenolic clicks, rail thumps</div>
+              <div className="space-y-4 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Audio &amp; Procedural SFX</div>
+                    <div className="text-xs text-[#9ec0ea]">Cue strikes, phenolic clicks, rail thumps</div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-sound-btn"
+                    onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
+                    className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      settings.soundEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
+                    }`}
+                  >
+                    {settings.soundEnabled ? 'Enabled' : 'Muted'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
-                  className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
-                    settings.soundEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
-                  }`}
-                >
-                  {settings.soundEnabled ? 'Enabled' : 'Muted'}
-                </button>
+
+                <div>
+                  <div className="flex justify-between text-sm mb-1.5">
+                    <span className="text-white">Master Volume</span>
+                    <span className="font-mono-num text-[#ffd44d]">
+                      {Math.round((settings.volume ?? 0.72) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Master volume"
+                    min={0}
+                    max={100}
+                    value={Math.round((settings.volume ?? 0.72) * 100)}
+                    onChange={(e) => onUpdateSettings({ volume: Number(e.target.value) / 100 })}
+                    className="pc-slider w-full"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Lounge Music Ambience</div>
+                    <div className="text-xs text-[#9ec0ea]">Soft synthesized club chords (starts after tap)</div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-music-btn"
+                    aria-pressed={Boolean(settings.musicEnabled)}
+                    onClick={() => onUpdateSettings({ musicEnabled: !settings.musicEnabled })}
+                    className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      settings.musicEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
+                    }`}
+                  >
+                    {settings.musicEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Haptic Feedback</div>
+                    <div className="text-xs text-[#9ec0ea]">Vibration on supported mobile devices</div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-haptics-btn"
+                    aria-pressed={settings.hapticsEnabled}
+                    onClick={() => onUpdateSettings({ hapticsEnabled: !settings.hapticsEnabled })}
+                    className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      settings.hapticsEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
+                    }`}
+                  >
+                    {settings.hapticsEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-white">Reduced Motion</div>
+                    <div className="text-xs text-[#9ec0ea]">Disable camera shake and UI transition animations</div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-reduced-motion-btn"
+                    aria-pressed={Boolean(settings.reducedMotion)}
+                    onClick={() => onUpdateSettings({ reducedMotion: !settings.reducedMotion })}
+                    className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      settings.reducedMotion ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
+                    }`}
+                  >
+                    {settings.reducedMotion ? 'On' : 'Off'}
+                  </button>
+                </div>
               </div>
             </div>
           )}

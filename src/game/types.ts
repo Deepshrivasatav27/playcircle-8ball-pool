@@ -8,7 +8,7 @@ export type GameMode =
   | 'quick_match'
   | 'private_room';
 
-export type CameraMode = 'standard' | 'precision' | 'topdown';
+export type CameraMode = 'standard' | 'precision' | 'topdown' | 'follow';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -242,8 +242,10 @@ export interface GameSettings {
   cameraDistance: number; // 0.72 to 1.45 (immersive player view distance multiplier)
   cameraSensitivity: number; // 0.4 to 1.8 (camera orbit/follow sensitivity)
   soundEnabled: boolean;
+  musicEnabled: boolean;
   volume: number; // 0 to 1
   hapticsEnabled: boolean;
+  reducedMotion: boolean;
   cueSkinId: string;
   tableSkinId: string;
   environmentPreset: EnvironmentPresetId;

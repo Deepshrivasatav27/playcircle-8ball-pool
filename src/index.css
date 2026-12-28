@@ -175,3 +175,14 @@ input[type='range'].pc-slider::-moz-range-thumb {
     animation: none;
   }
 }
+
+body[data-reduced-motion='true'] .pc-fade-in,
+body[data-reduced-motion='true'] .pc-vs-pop,
+body[data-reduced-motion='true'] .pc-slide-left,
+body[data-reduced-motion='true'] .pc-slide-right,
+body[data-reduced-motion='true'] .pc-spin-slow,
+body[data-reduced-motion='true'] .pc-spin-fast,
+body[data-reduced-motion='true'] .pc-slot-cycle {
+  animation: none !important;
+  transition-duration: 0ms !important;
+}

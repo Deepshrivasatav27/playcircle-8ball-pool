@@ -5,8 +5,11 @@
 class PoolAudioEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private musicEnabled = false;
   private volume = 0.72;
   private noiseBuffer: AudioBuffer | null = null;
+  private musicTimer: number | null = null;
+  private musicStep = 0;
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
@@ -23,11 +26,72 @@ class PoolAudioEngine {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.syncMusicLoop();
   }
 
-  public configure(enabled: boolean, volume: number): void {
+  public configure(enabled: boolean, volume: number, musicEnabled?: boolean): void {
     this.enabled = enabled;
     this.volume = Math.max(0, Math.min(1, volume));
+    if (musicEnabled !== undefined) {
+      this.musicEnabled = musicEnabled;
+    }
+    this.syncMusicLoop();
+  }
+
+  private syncMusicLoop(): void {
+    if (typeof window === 'undefined') return;
+    const shouldRun = this.musicEnabled && this.enabled && this.volume > 0.01 && Boolean(this.ctx);
+    if (!shouldRun) {
+      if (this.musicTimer !== null) {
+        window.clearInterval(this.musicTimer);
+        this.musicTimer = null;
+      }
+      return;
+    }
+    if (this.musicTimer !== null) return;
+    // Subtle warm jazz-club chord bed (Dm9 -> G13 -> Cmaj9 -> A7)
+    const chords = [
+      [146.83, 220.0, 261.63, 329.63],
+      [196.0, 246.94, 293.66, 349.23],
+      [130.81, 196.0, 246.94, 293.66],
+      [110.0, 164.81, 196.0, 277.18],
+    ];
+    const playChord = () => {
+      const ctx = this.canPlay();
+      if (!ctx || !this.musicEnabled) return;
+      const now = ctx.currentTime;
+      const chord = chords[this.musicStep % chords.length];
+      this.musicStep += 1;
+      const chordGain = 0.016 * this.volume;
+      chord.forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        const lp = ctx.createBiquadFilter();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(520, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(chordGain, now + 0.9);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 3.9);
+        osc.connect(lp).connect(g).connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 4.0);
+      });
+    };
+    playChord();
+    this.musicTimer = window.setInterval(playChord, 4200);
+  }
+
+  public dispose(): void {
+    if (typeof window !== 'undefined' && this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
   }
 
   private buildNoiseBuffer(): void {

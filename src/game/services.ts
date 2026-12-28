@@ -37,8 +37,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   cameraDistance: 1.0,
   cameraSensitivity: 1.0,
   soundEnabled: true,
+  musicEnabled: false,
   volume: 0.72,
   hapticsEnabled: true,
+  reducedMotion: false,
   cueSkinId: 'classic_maple',
   tableSkinId: 'tournament_emerald',
   environmentPreset: 'classic_club',
@@ -172,15 +174,33 @@ export function loadSettings(): GameSettings {
     if (
       merged.cameraMode !== 'standard' &&
       merged.cameraMode !== 'precision' &&
-      merged.cameraMode !== 'topdown'
+      merged.cameraMode !== 'topdown' &&
+      merged.cameraMode !== 'follow'
     ) {
       merged.cameraMode = 'standard';
     }
+    merged.volume = Number.isFinite(merged.volume)
+      ? Math.max(0, Math.min(1, merged.volume))
+      : DEFAULT_SETTINGS.volume;
+    merged.musicEnabled = Boolean(merged.musicEnabled);
+    merged.reducedMotion = Boolean(merged.reducedMotion);
     merged.screenOrientation = normalizeScreenOrientation(merged.screenOrientation);
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+export function triggerHaptic(pattern: number | number[], enabled = true): boolean {
+  if (!enabled || typeof navigator === 'undefined') return false;
+  try {
+    if (typeof navigator.vibrate === 'function') {
+      return Boolean(navigator.vibrate(pattern));
+    }
+  } catch {
+    // Unsupported or blocked by browser permissions
+  }
+  return false;
 }
 
 export function saveSettings(settings: GameSettings): void {
@@ -350,6 +370,7 @@ const I18N = {
     camera3d: 'Standard',
     cameraPrecision: 'Precision',
     cameraTop: 'Overhead',
+    cameraFollow: 'Follow',
     pause: 'Pause',
     resume: 'Resume',
     restart: 'Restart Match',
@@ -393,6 +414,7 @@ const I18N = {
     chat: 'Chat',
     menu: 'Menu',
     vs: 'VS',
+    returnToPlayCircle: 'Return to PlayCircle',
   },
   hi: {
     playNow: 'खेलें',
@@ -404,6 +426,7 @@ const I18N = {
     camera3d: 'स्टैंडर्ड',
     cameraPrecision: 'प्रिसीज़न',
     cameraTop: 'ओवरहेड',
+    cameraFollow: 'फॉलो',
     pause: 'रोकें',
     resume: 'जारी रखें',
     restart: 'फिर से शुरू करें',
@@ -447,6 +470,7 @@ const I18N = {
     chat: 'चैट',
     menu: 'मेनू',
     vs: 'VS',
+    returnToPlayCircle: 'PlayCircle पर लौटें',
   },
 } as const;
 

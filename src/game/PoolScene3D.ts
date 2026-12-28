@@ -147,6 +147,19 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+export function isWebGLAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    if (!gl) return false;
+    (gl as WebGLRenderingContext).getExtension?.('WEBGL_lose_context')?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class PoolScene3D {
   private container: HTMLElement;
   private callbacks: PoolSceneCallbacks;
@@ -264,6 +277,7 @@ export class PoolScene3D {
   private fineAim = false;
   private touchMode: 'aim' | 'orbit' = 'aim';
   private cameraMode: CameraMode = 'standard';
+  private reducedMotion = false;
   private screenOrientation: ScreenOrientationPreference = 'landscape';
   private placementInvalid = false;
 
@@ -349,6 +363,7 @@ export class PoolScene3D {
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.cameraMode = initialSettings.cameraMode;
+    this.reducedMotion = Boolean(initialSettings.reducedMotion);
     this.screenOrientation = initialSettings.screenOrientation ?? 'landscape';
     this.guidelineLength = initialSettings.guidelineLength;
     this.guidelineEnabled = initialSettings.guidelineEnabled ?? true;
@@ -3067,6 +3082,29 @@ export class PoolScene3D {
           _vec3B,
           _camUp,
         );
+      } else if (this.cameraMode === 'follow') {
+        // Explicit Ball-Follow Camera: tracks cue ball closely during aiming and follows active balls/pockets dynamically
+        const cue = this.ballsState.find((b) => b.id === 0);
+        const dirX = Math.cos(this.aimAngle);
+        const dirZ = Math.sin(this.aimAngle);
+        if (cue && !cue.pocketed) {
+          const pullBack = (isPortrait ? 1.48 : 1.18) * this.cameraDistance;
+          const elev = isPortrait ? 0.72 : 0.56;
+          _vec3B.set(
+            cue.x + dirX * 0.42,
+            TABLE_SURFACE_Y + BALL_RADIUS * 1.1,
+            cue.z + dirZ * 0.42,
+          );
+          _vec3A.set(
+            Math.max(-4.5, Math.min(4.5, cue.x - dirX * pullBack)),
+            TABLE_SURFACE_Y + elev,
+            Math.max(-3.5, Math.min(3.5, cue.z - dirZ * pullBack)),
+          );
+          _camUp.set(0, 1, 0);
+        } else {
+          this.computeShotFollowPose(isPortrait, _vec3A, _vec3B, _camUp);
+        }
+        dampK = this.isSoftwareGl ? 14 : 7.2 * Math.min(1.4, this.cameraSensitivity * 0.9 + 0.2);
       } else if (this.cameraMode === 'precision') {
         // Closer shot view for precise cut angles
         this.computePrecisionAimPose(isPortrait, _vec3A, _vec3B, _camUp);
@@ -3087,7 +3125,7 @@ export class PoolScene3D {
       this.pendantGroup.visible = !isTopDown && _vec3A.y < 1.88 && this.camera.position.y < 1.92;
     }
 
-    if (this.cameraDirtySnap || !this.lookTargetInit) {
+    if (this.reducedMotion || this.cameraDirtySnap || !this.lookTargetInit) {
       this.camera.position.copy(_vec3A);
       this.lookTarget.copy(_vec3B);
       this.cameraDirtySnap = false;
@@ -3102,12 +3140,16 @@ export class PoolScene3D {
       this.lookTarget.z = THREE.MathUtils.damp(this.lookTarget.z, _vec3B.z, dampK * 1.15, dt);
     }
 
-    if (shake > 0.0005) {
+    if (!this.reducedMotion && shake > 0.0005) {
       this.camera.position.x += (Math.random() - 0.5) * shake;
       this.camera.position.y += (Math.random() - 0.5) * shake;
     }
 
     this.camera.lookAt(this.lookTarget);
+  }
+
+  public setReducedMotion(enabled: boolean): void {
+    this.reducedMotion = enabled;
   }
 
   public dispose(): void {
@@ -3139,15 +3181,39 @@ export class PoolScene3D {
       }
     }
 
-    this.ballTextures.forEach((t) => t.dispose());
+    // Thorough GPU cleanup: dispose all geometries, materials, and attached textures across scene graph
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTexs = new Set<THREE.Texture>();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+        disposedGeos.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const m of mats) {
+        if (!disposedMats.has(m)) {
+          disposedMats.add(m);
+          const std = m as THREE.MeshStandardMaterial;
+          for (const tex of [std.map, std.bumpMap, std.roughnessMap, std.normalMap, std.metalnessMap]) {
+            if (tex && !disposedTexs.has(tex)) {
+              disposedTexs.add(tex);
+              tex.dispose();
+            }
+          }
+          m.dispose();
+        }
+      }
+    });
+
+    this.ballTextures.forEach((t) => {
+      if (!disposedTexs.has(t)) t.dispose();
+    });
     this.sharedBallRoughness?.dispose();
     this.objDashTex?.dispose();
     this.deflectDashTex?.dispose();
     this.illegalMarkerTex?.dispose();
-    this.ghostOuterRingMat?.dispose();
-    this.ghostOuterRing?.geometry.dispose();
-    this.selectedBallRingMat?.dispose();
-    this.selectedBallRing?.geometry.dispose();
     this.composer?.dispose();
     this.envRT.dispose();
     this.pmremGenerator.dispose();

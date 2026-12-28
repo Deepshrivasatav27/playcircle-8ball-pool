@@ -82,3 +82,78 @@ export function resumeTurnTimer(state: MatchState, nowMs = Date.now()): MatchSta
 export function computePlayerLevel(rating: number): number {
   return Math.max(1, Math.min(99, Math.floor((rating - 890) / 30)));
 }
+
+const TURN_DEADLINE_STORAGE_KEY = 'playcircle_pool_turn_deadline_v1';
+
+export interface StoredTurnDeadline {
+  matchId: string;
+  turnNumber: number;
+  currentPlayer: 0 | 1;
+  turnExpiresAt: number;
+}
+
+/**
+ * Persist the active turn's authoritative expiry timestamp so a browser refresh
+ * cannot reset the 60-second shot clock back to full time.
+ */
+export function persistLocalTurnDeadline(state: MatchState): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (state.winner !== null || state.phase === 'finished' || state.turnExpiresAt === null) {
+      localStorage.removeItem(TURN_DEADLINE_STORAGE_KEY);
+      return;
+    }
+    const payload: StoredTurnDeadline = {
+      matchId: state.matchId,
+      turnNumber: state.turnNumber,
+      currentPlayer: state.currentPlayer,
+      turnExpiresAt: state.turnExpiresAt,
+    };
+    localStorage.setItem(TURN_DEADLINE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota or sandbox restriction errors
+  }
+}
+
+export function restoreLocalTurnDeadline(
+  state: MatchState,
+  nowMs = Date.now(),
+): MatchState {
+  if (typeof localStorage === 'undefined') return state;
+  try {
+    const raw = localStorage.getItem(TURN_DEADLINE_STORAGE_KEY);
+    if (!raw) return state;
+    const parsed = JSON.parse(raw) as Partial<StoredTurnDeadline>;
+    if (
+      parsed.matchId !== state.matchId ||
+      parsed.turnNumber !== state.turnNumber ||
+      parsed.currentPlayer !== state.currentPlayer ||
+      typeof parsed.turnExpiresAt !== 'number' ||
+      !Number.isFinite(parsed.turnExpiresAt)
+    ) {
+      return state;
+    }
+    const clampedExpiry = Math.min(
+      nowMs + (state.turnDurationMs || TURN_DURATION_MS),
+      parsed.turnExpiresAt,
+    );
+    const remaining = Math.max(0, clampedExpiry - nowMs);
+    return {
+      ...state,
+      turnExpiresAt: clampedExpiry,
+      turnRemainingMs: remaining,
+    };
+  } catch {
+    return state;
+  }
+}
+
+export function clearLocalTurnDeadline(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(TURN_DEADLINE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+

@@ -22,7 +22,8 @@ import {
   transitionNav,
 } from './game/navigation';
 import type { LobbyDrawerTab, NavScreen, NavigationState, PendingMatchConfig } from './game/navigation';
-import { PoolScene3D } from './game/PoolScene3D';
+import { PoolScene3D, isWebGLAvailable } from './game/PoolScene3D';
+import { PlayCircleHostBridge } from './game/hostBridge';
 import {
   confirmCueBallPlacement,
   createInitialMatch,
@@ -34,9 +35,11 @@ import {
   validateShotCommand,
 } from './game/rules';
 import {
+  clearLocalTurnDeadline,
   getAuthoritativeNow,
   getRemainingTurnSeconds,
   pauseTurnTimer,
+  persistLocalTurnDeadline,
   resumeTurnTimer,
   startFreshTurnTimer,
   stopTurnTimer,
@@ -50,6 +53,7 @@ import {
   resolveEffectiveOrientation,
   saveSettings,
   saveStats,
+  triggerHaptic,
   tryApplyNativeOrientationLock,
 } from './game/services';
 import type {
@@ -67,7 +71,10 @@ import type {
 export default function App() {
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<PoolScene3D | null>(null);
+  const hostBridgeRef = useRef<PlayCircleHostBridge | null>(null);
 
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [hostConnected, setHostConnected] = useState(false);
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [stats, setStats] = useState<PlayerStatsStore>(() => loadStats());
   const [admin, setAdmin] = useState<AdminConfigState>(() => loadAdminConfig());
@@ -173,12 +180,22 @@ export default function App() {
     document.body.dataset.nav = nav.current;
     document.body.dataset.phase = match?.gameplayPhase ?? 'IDLE';
     document.body.dataset.orientation = effectiveOrientation;
-  }, [appScreen, nav.current, match?.gameplayPhase, effectiveOrientation]);
+    document.body.dataset.reducedMotion = settings.reducedMotion ? 'true' : 'false';
+  }, [appScreen, nav.current, match?.gameplayPhase, effectiveOrientation, settings.reducedMotion]);
 
-  // Configure procedural Web Audio engine
+  // Configure procedural Web Audio engine (SFX + optional lounge ambience)
   useEffect(() => {
-    poolAudio.configure(settings.soundEnabled, settings.volume);
-  }, [settings.soundEnabled, settings.volume]);
+    poolAudio.configure(settings.soundEnabled, settings.volume, settings.musicEnabled);
+  }, [settings.soundEnabled, settings.volume, settings.musicEnabled]);
+
+  // Persist authoritative turn deadline locally so refreshing cannot add extra shot clock time
+  useEffect(() => {
+    if (!match) {
+      clearLocalTurnDeadline();
+      return;
+    }
+    persistLocalTurnDeadline(match);
+  }, [match]);
 
   const clearAllTimers = useCallback(() => {
     if (aiTimerRef.current !== null) {
@@ -248,6 +265,7 @@ export default function App() {
    */
   const exitToMainLobby = useCallback(() => {
     clearAllTimers();
+    clearLocalTurnDeadline();
     poolAudio.playUiClick();
     resetControlState();
     setMatch(null);
@@ -424,6 +442,7 @@ export default function App() {
           : prev,
       );
       engine.launchShot(cmd.commandId, angle, shotPower, shotSpin);
+      triggerHaptic(Math.round(18 + shotPower * 28), settingsRef.current.hapticsEnabled);
     },
     [],
   );
@@ -536,15 +555,22 @@ export default function App() {
 
     if (evalRes.foul && !evalRes.matchEnded) {
       poolAudio.playFoul();
+      triggerHaptic([35, 30, 35], settingsRef.current.hapticsEnabled);
     }
 
     if (evalRes.matchEnded) {
       clearAITimer();
+      clearLocalTurnDeadline();
       const winnerIdx = evalRes.nextState.winner ?? 0;
       const p1 = evalRes.nextState.players[0];
       const p2 = evalRes.nextState.players[1];
-      if (winnerIdx === 0) poolAudio.playVictory();
-      else poolAudio.playDefeat();
+      if (winnerIdx === 0) {
+        poolAudio.playVictory();
+        triggerHaptic([40, 40, 80], settingsRef.current.hapticsEnabled);
+      } else {
+        poolAudio.playDefeat();
+        triggerHaptic([70, 50, 70], settingsRef.current.hapticsEnabled);
+      }
 
       const updatedStats = recordMatchOutcome(statsRef.current, {
         id: evalRes.nextState.matchId,
@@ -558,6 +584,13 @@ export default function App() {
         isSimulatedOnline: evalRes.nextState.isSimulatedOnline,
       });
       setStats(updatedStats);
+      hostBridgeRef.current?.reportMatchResult({
+        matchId: evalRes.nextState.matchId,
+        mode: evalRes.nextState.mode,
+        winnerSide: evalRes.nextState.winner,
+        reason: evalRes.nextState.winReason ?? 'eight_ball_legal',
+        sequence: evalRes.nextState.sequence,
+      });
       engineRef.current?.setAppMode('gameover');
       setNav((p) => transitionNav(p, 'MATCH_COMPLETE'));
     }
@@ -695,54 +728,90 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [closeDrawer, exitToMainLobby, handlePauseGame, handleResumeGame]);
 
-  // Mount isolated Three.js canvas once
+  // Initialize PlayCircle Host Bridge (graceful no-op in standalone browser mode)
+  useEffect(() => {
+    const bridge = new PlayCircleHostBridge({
+      callbacks: {
+        onPause: () => handlePauseGame(),
+        onResume: () => handleResumeGame(),
+        onAuthChange: () => setHostConnected(bridge.getState().connected),
+        onSessionRevoked: () => exitToMainLobby(),
+        onHostError: (_code, message) => {
+          console.warn('[PlayCircle Host]', message);
+        },
+      },
+    });
+    hostBridgeRef.current = bridge;
+    bridge.start();
+    setHostConnected(bridge.getState().connected);
+    return () => {
+      bridge.dispose();
+      hostBridgeRef.current = null;
+    };
+  }, [exitToMainLobby, handlePauseGame, handleResumeGame]);
+
+  // Mount isolated Three.js canvas once (with graceful WebGL fallback)
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
 
-    const engine = new PoolScene3D(
-      host,
-      {
-        onAimChange: (angle) => {
-          aimAngleRef.current = angle;
-          setAimAngle(angle);
+    if (!isWebGLAvailable()) {
+      setWebglError('WebGL 3D graphics are unavailable on this browser or device. Please enable hardware acceleration or use a modern Chrome, Edge, Firefox, or Android WebView browser.');
+      hostBridgeRef.current?.reportError('WEBGL_UNAVAILABLE', 'WebGL context could not be initialized.');
+      return;
+    }
+
+    let engine: PoolScene3D;
+    try {
+      engine = new PoolScene3D(
+        host,
+        {
+          onAimChange: (angle) => {
+            aimAngleRef.current = angle;
+            setAimAngle(angle);
+          },
+          onShotComplete: handleShotComplete,
+          onCueBallMoved: (x, z) => {
+            setMatch((prev) => {
+              if (!prev) return prev;
+              const res = updateCueBallPreview(prev, x, z);
+              return res.ok ? res.state : prev;
+            });
+          },
+          onCuePlacementValidity: (valid) => {
+            setPlacementValid(valid);
+          },
+          onSimulationStart: () => {
+            setMatch((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'simulating',
+                    gameplayPhase: 'BALLS_MOVING',
+                  }
+                : prev,
+            );
+          },
+          onRequestShoot: handleHumanShoot,
+          onCameraModeSync: (mode) => {
+            setSettings((prev) => {
+              const next = { ...prev, cameraMode: mode };
+              saveSettings(next);
+              return next;
+            });
+          },
+          onTargetBallSelect: (ballId) => {
+            setSelectedBallId(ballId);
+          },
         },
-        onShotComplete: handleShotComplete,
-        onCueBallMoved: (x, z) => {
-          setMatch((prev) => {
-            if (!prev) return prev;
-            const res = updateCueBallPreview(prev, x, z);
-            return res.ok ? res.state : prev;
-          });
-        },
-        onCuePlacementValidity: (valid) => {
-          setPlacementValid(valid);
-        },
-        onSimulationStart: () => {
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: 'simulating',
-                  gameplayPhase: 'BALLS_MOVING',
-                }
-              : prev,
-          );
-        },
-        onRequestShoot: handleHumanShoot,
-        onCameraModeSync: (mode) => {
-          setSettings((prev) => {
-            const next = { ...prev, cameraMode: mode };
-            saveSettings(next);
-            return next;
-          });
-        },
-        onTargetBallSelect: (ballId) => {
-          setSelectedBallId(ballId);
-        },
-      },
-      settingsRef.current,
-    );
+        settingsRef.current,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to initialize 3D pool renderer.';
+      setWebglError(msg);
+      hostBridgeRef.current?.reportError('RENDERER_INIT_FAILED', msg);
+      return;
+    }
     engineRef.current = engine;
 
     // Sync initial match cleanly when launched via ?autostart=1
@@ -794,7 +863,14 @@ export default function App() {
   const toggleCamera = useCallback(() => {
     poolAudio.playUiClick();
     const cur = settingsRef.current.cameraMode;
-    const nextMode = cur === 'standard' ? 'precision' : cur === 'precision' ? 'topdown' : 'standard';
+    const nextMode: GameSettings['cameraMode'] =
+      cur === 'standard'
+        ? 'precision'
+        : cur === 'precision'
+          ? 'topdown'
+          : cur === 'topdown'
+            ? 'follow'
+            : 'standard';
     engineRef.current?.setCameraMode(nextMode);
   }, []);
 
@@ -831,6 +907,9 @@ export default function App() {
       }
       if (patch.screenOrientation !== undefined) {
         engineRef.current?.setScreenOrientation(patch.screenOrientation);
+      }
+      if (patch.reducedMotion !== undefined) {
+        engineRef.current?.setReducedMotion(patch.reducedMotion);
       }
       return next;
     });
@@ -989,6 +1068,26 @@ export default function App() {
             showMatchCanvas ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
           }`}
         />
+
+        {webglError && (
+          <div
+            role="alert"
+            data-testid="webgl-fallback"
+            className="absolute inset-0 z-50 flex flex-col items-center justify-center p-6 text-center bg-[#061830]"
+          >
+            <div className="max-w-md rounded-2xl border border-[#e0b861]/55 bg-[#081d38] p-6 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.85)]">
+              <h2 className="font-display text-xl text-[#ffd44d]">3D Graphics Unavailable</h2>
+              <p className="text-sm text-[#d2e4fa] leading-relaxed">{webglError}</p>
+              <button
+                type="button"
+                onClick={exitToMainLobby}
+                className="mt-2 px-5 py-2.5 rounded-lg text-sm font-bold text-[#091c34] bg-[#ffd44d] hover:bg-[#ffe17d] cursor-pointer"
+              >
+                Return to Lobby
+              </button>
+            </div>
+          </div>
+        )}
 
         {nav.current === 'ACTIVE_MATCH' && match && (
           <PlayingHUD
@@ -1163,6 +1262,9 @@ export default function App() {
           onOpenSettings={() => openDrawer('settings')}
           onRestart={handlePlayAgain}
           onReturnToLobby={exitToMainLobby}
+          onExitToPlayCircle={
+            hostConnected ? () => hostBridgeRef.current?.requestExitToPlayCircle() : undefined
+          }
         />
       )}
 

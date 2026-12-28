@@ -8,6 +8,7 @@ interface PauseModalProps {
   onRestart: () => void;
   onOpenSettings: () => void;
   onReturnToLobby: () => void;
+  onExitToPlayCircle?: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
@@ -16,6 +17,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onRestart,
   onOpenSettings,
   onReturnToLobby,
+  onExitToPlayCircle,
 }) => {
   return (
     <div
@@ -68,6 +70,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             {t(language, 'lobby')}
           </button>
+          {onExitToPlayCircle && (
+            <button
+              type="button"
+              data-testid="pause-exit-playcircle-btn"
+              onClick={onExitToPlayCircle}
+              className="w-full py-2.5 rounded-lg text-xs font-semibold text-[#c7dcf7] bg-[#0a2342] hover:bg-[#113663] border border-white/15 cursor-pointer"
+            >
+              {t(language, 'returnToPlayCircle')}
+            </button>
+          )}
         </div>
       </div>
     </div>
