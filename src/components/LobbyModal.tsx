@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Copy, Check } from 'lucide-react';
+import { X, Copy, Check, Shield, Trophy, Gift, Users, Coins } from 'lucide-react';
 import {
   AI_PROFILES,
   CUE_SKINS,
@@ -7,6 +7,8 @@ import {
   TABLE_SKINS,
 } from '../game/constants';
 import { READINESS_MATRIX, SUPABASE_MIGRATION_BLUEPRINT } from '../game/dbSchemaReference';
+import { computePlayerProgression } from '../game/navigation';
+import type { LobbyDrawerTab } from '../game/navigation';
 import {
   MOCK_FRIENDS,
   createSimulatedPrivateRoom,
@@ -22,10 +24,8 @@ import type {
   PrivateRoomState,
 } from '../game/types';
 
-type LobbyTab = 'play' | 'arsenal' | 'stats' | 'settings' | 'admin';
-
 interface LobbyModalProps {
-  initialTab?: LobbyTab;
+  initialTab?: LobbyDrawerTab;
   settings: GameSettings;
   stats: PlayerStatsStore;
   admin: AdminConfigState;
@@ -46,7 +46,7 @@ interface LobbyModalProps {
 const DIFF_ORDER: AIDifficulty[] = ['beginner', 'easy', 'medium', 'hard', 'expert'];
 
 export const LobbyModal: React.FC<LobbyModalProps> = ({
-  initialTab = 'play',
+  initialTab = 'settings',
   settings,
   stats,
   admin,
@@ -57,9 +57,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   onUnlockOrEquipTable,
   onUpdateAdmin,
 }) => {
-  const [tab, setTab] = useState<LobbyTab>(initialTab);
-  const [selectedDiff, setSelectedDiff] = useState<AIDifficulty>('medium');
-  const [queueSearching, setQueueSearching] = useState(false);
+  const [tab, setTab] = useState<LobbyDrawerTab>(initialTab);
   const [room, setRoom] = useState<PrivateRoomState | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [roomError, setRoomError] = useState('');
@@ -67,19 +65,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   const [showSql, setShowSql] = useState(false);
 
   const isHi = settings.language === 'hi';
-
-  const handleSimulatedQuickMatch = () => {
-    if (!admin.poolEnabled || admin.maintenanceMode) return;
-    setQueueSearching(true);
-    window.setTimeout(() => {
-      setQueueSearching(false);
-      onStartMatch({
-        mode: 'quick_match',
-        opponentName: 'Kabir S. (Simulated)',
-        isSimulatedOnline: true,
-      });
-    }, 1100);
-  };
+  const prog = computePlayerProgression(stats);
 
   const handleCreateRoom = () => {
     setRoomError('');
@@ -96,7 +82,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     setRoomError('');
     setRoom({
       roomCode: cleaned,
-      hostName: 'Aarav Sharma (Sim)',
+      hostName: 'Friend (Local Preview)',
       guestName: 'You',
       hostReady: true,
       guestReady: true,
@@ -112,62 +98,95 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     window.setTimeout(() => setCopiedCode(false), 1600);
   };
 
-  const tabs: Array<{ id: LobbyTab; label: string }> = [
-    { id: 'play', label: isHi ? 'खेलें' : 'Play' },
-    { id: 'arsenal', label: isHi ? 'क्यू व टेबल' : 'Arsenal' },
+  const tabs: Array<{ id: LobbyDrawerTab; label: string }> = [
+    { id: 'friends', label: isHi ? 'मित्र व रूम' : 'Friends & Room' },
+    { id: 'arsenal', label: isHi ? 'क्यू व टेबल' : 'Cues & Tables' },
+    { id: 'rewards', label: isHi ? 'इनाम व मिशन' : 'Rewards' },
+    { id: 'leaderboards', label: isHi ? 'लीडरबोर्ड' : 'Leaderboards' },
+    { id: 'clubs', label: isHi ? 'क्लब' : 'Clubs' },
+    { id: 'shop', label: isHi ? 'शॉप' : 'Shop' },
     { id: 'stats', label: isHi ? 'आंकड़े' : 'Stats' },
     { id: 'settings', label: isHi ? 'सेटिंग्स' : 'Settings' },
     { id: 'admin', label: isHi ? 'एडमिन' : 'Admin' },
   ];
 
+  const missions = [
+    {
+      id: 'first_match',
+      title: 'Play a match',
+      progress: Math.min(1, prog.totalMatches),
+      goal: 1,
+      done: prog.totalMatches >= 1,
+    },
+    {
+      id: 'first_win',
+      title: 'Win any 8-Ball match',
+      progress: Math.min(1, prog.totalWins),
+      goal: 1,
+      done: prog.totalWins >= 1,
+    },
+    {
+      id: 'five_matches',
+      title: 'Complete 5 matches',
+      progress: Math.min(5, prog.totalMatches),
+      goal: 5,
+      done: prog.totalMatches >= 5,
+    },
+  ];
+
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6"
-      style={{ background: 'rgba(6, 8, 10, 0.80)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+      style={{ background: 'rgba(2, 10, 24, 0.82)' }}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="PlayCircle 8-Ball Pool Lobby"
-        className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-lg border overflow-hidden pc-fade-in"
+        aria-label="PlayCircle 8-Ball Pool Panel"
+        data-testid="lobby-drawer-dialog"
+        className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-2xl border overflow-hidden pc-fade-in"
         style={{
-          background: '#111518',
-          borderColor: 'rgba(212, 175, 106, 0.32)',
-          boxShadow: '0 28px 72px rgba(0,0,0,0.75)',
+          background: '#081d38',
+          borderColor: 'rgba(110, 174, 245, 0.42)',
+          boxShadow: '0 28px 72px rgba(0,0,0,0.8)',
         }}
       >
         {/* Header Bar */}
-        <div className="flex items-center justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/10">
+        <div
+          className="flex items-center justify-between gap-4 px-5 sm:px-6 py-3.5 border-b border-white/10"
+          style={{ background: 'linear-gradient(180deg, #0d3263 0%, #081e3b 100%)' }}
+        >
           <div className="flex items-baseline gap-3 min-w-0">
-            <h2 className="font-display text-lg sm:text-xl text-[#f3efe6] whitespace-nowrap">
+            <h2 className="font-display text-base sm:text-xl text-white whitespace-nowrap">
               PlayCircle 8-Ball Pool
             </h2>
-            <span className="text-xs text-[#9fa5a2] hidden sm:inline font-mono-num">
-              {stats.coins} {isHi ? 'कॉइन' : 'coins'} · {stats.rating} {isHi ? 'रेटिंग' : 'rating'}
+            <span className="text-xs text-[#ffd761] hidden sm:inline font-mono-num">
+              {stats.coins.toLocaleString()} {isHi ? 'कॉइन' : 'coins'} · Rating {stats.rating}
             </span>
           </div>
 
           <button
             type="button"
+            data-testid="drawer-close-btn"
             onClick={onClose}
-            aria-label="Close lobby"
-            className="flex items-center justify-center w-9 h-9 rounded-md text-[#b6bcb9] hover:text-[#f3efe6] hover:bg-white/5 cursor-pointer"
+            aria-label="Close panel"
+            className="flex items-center justify-center w-9 h-9 rounded-md text-[#b8d2f2] hover:text-white hover:bg-white/10 cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Clean Segmented Tabs */}
-        <div className="flex items-center gap-1 px-5 sm:px-6 py-2.5 border-b border-white/10 overflow-x-auto">
+        <div className="flex items-center gap-1 px-4 sm:px-6 py-2 border-b border-white/10 overflow-x-auto bg-[#061830]">
           {tabs.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`px-3.5 py-1.5 rounded text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 tab === item.id
-                  ? 'bg-[#d4af6a] text-[#0f1311]'
-                  : 'text-[#b5bbb8] hover:text-[#f3efe6] hover:bg-white/5'
+                  ? 'bg-[#ffd44d] text-[#091c34]'
+                  : 'text-[#b5d0f2] hover:text-white hover:bg-white/8'
               }`}
             >
               {item.label}
@@ -177,226 +196,174 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 pc-scroll">
-          {tab === 'play' && (
-            <div className="space-y-8">
-              {(!admin.poolEnabled || admin.maintenanceMode) && (
-                <div className="p-3.5 rounded border border-[#d9534f]/40 bg-[#d9534f]/10 text-xs text-[#f2b3ae]">
-                  {isHi
-                    ? 'एडमिन कंट्रोल द्वारा मैच अस्थायी रूप से रोके गए हैं।'
-                    : 'Matches are currently paused by Super Admin maintenance configuration.'}
-                </div>
-              )}
-
-              {/* Section 1: Single Player vs AI (5 Difficulties) */}
-              <section>
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-base font-semibold text-[#f3efe6]">
-                    {isHi ? 'सिंगल प्लेयर (AI प्रैक्टिस)' : 'Single Player — AI Practice'}
-                  </h3>
-                  <span className="text-xs text-[#9fa5a2]">
-                    {isHi ? 'ऑफ़लाइन उपलब्ध' : 'Offline ready · Excluded from human rankings'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 mb-4">
-                  {DIFF_ORDER.map((d) => {
-                    const p = AI_PROFILES[d];
-                    const active = selectedDiff === d;
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setSelectedDiff(d)}
-                        className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#1c2420] border-[#d4af6a] text-[#f3efe6]'
-                            : 'bg-[#151a1d] border-white/10 text-[#b8beb9] hover:border-white/25'
-                        }`}
-                      >
-                        <div className="text-sm font-semibold">{isHi ? p.nameHi : p.name}</div>
-                        <div className="text-[11px] font-mono-num text-[#d4af6a] mt-0.5">
-                          {p.rating}
-                        </div>
-                        <p className="text-[11px] text-[#949a97] mt-1 leading-snug line-clamp-2">
-                          {isHi ? p.descHi : p.desc}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={!admin.poolEnabled || admin.maintenanceMode}
-                    onClick={() => onStartMatch({ mode: 'ai', aiDifficulty: selectedDiff })}
-                    className="px-6 py-2.5 rounded-md text-sm font-semibold text-[#0f1311] bg-[#d4af6a] hover:bg-[#ecd095] disabled:opacity-40 cursor-pointer"
-                  >
-                    {isHi
-                      ? `${AI_PROFILES[selectedDiff].nameHi} के खिलाफ खेलें`
-                      : `Play vs ${AI_PROFILES[selectedDiff].name}`}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!admin.poolEnabled || admin.maintenanceMode}
-                    onClick={() => onStartMatch({ mode: 'local', opponentName: 'Player 2' })}
-                    className="px-5 py-2.5 rounded-md text-sm font-medium text-[#f3efe6] bg-[#1a2024] hover:bg-[#232b30] border border-white/15 disabled:opacity-40 cursor-pointer"
-                  >
-                    {isHi ? 'लोकल 2-प्लेयर' : 'Local 2-Player'}
-                  </button>
-                </div>
-              </section>
-
-              {/* Section 2: Quick Match & Friends Private Room (Explicitly Marked SIMULATED) */}
-              <section className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-6 border-t border-white/10">
+          {tab === 'friends' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Pass & Play Local 2-Player */}
+              <div className="rounded-xl border border-[#3a75b8]/45 bg-[#061830] p-4 flex flex-col justify-between gap-4">
                 <div>
-                  <div className="flex items-baseline justify-between mb-2">
-                    <h3 className="text-base font-semibold text-[#f3efe6]">
-                      {isHi ? 'रैंडम मैचमेकिंग' : 'Quick Match'}
-                    </h3>
-                    <span className="text-[11px] font-mono-num text-[#d4af6a]">SIMULATED</span>
+                  <div className="flex items-center gap-2 text-base font-bold text-white">
+                    <Users size={18} className="text-[#9ecaff]" />
+                    <span>{isHi ? 'लोकल 2-प्लेयर' : 'Pass & Play (Local 2-Player)'}</span>
                   </div>
-                  <p className="text-xs text-[#9fa5a2] mb-4 leading-relaxed">
+                  <p className="mt-2 text-xs text-[#b7d1f2] leading-relaxed">
                     {isHi
-                      ? 'लोकल सिमुलेशन मोड। लाइव ऑनलाइन 1v1 के लिए PlayCircle वेबसॉकेट सर्वर आवश्यक है।'
-                      : 'Local matchmaking preview with sequence validation and anti-cheat command checks. Live backend required for real opponents.'}
+                      ? 'एक ही डिवाइस पर अपने दोस्त के साथ असली 8-Ball पूल खेलें।'
+                      : 'Play a full 8-Ball match against a friend on the same device with shared controls and 60s shot clock.'}
                   </p>
-                  <button
-                    type="button"
-                    disabled={queueSearching || !admin.poolEnabled || admin.maintenanceMode}
-                    onClick={handleSimulatedQuickMatch}
-                    className="px-5 py-2.5 rounded-md text-sm font-medium text-[#f3efe6] bg-[#1b4e38] hover:bg-[#236348] border border-[#2d7a59] disabled:opacity-50 cursor-pointer"
-                  >
-                    {queueSearching
-                      ? isHi ? 'खिलाड़ी खोज रहा है...' : 'Finding Opponent...'
-                      : isHi ? 'क्विक मैच शुरू करें' : 'Enter Queue (Demo)'}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  data-testid="drawer-start-local-2p"
+                  disabled={!admin.poolEnabled || admin.maintenanceMode}
+                  onClick={() => onStartMatch({ mode: 'local', opponentName: 'Player 2' })}
+                  className="w-full py-2.5 rounded-lg text-sm font-extrabold text-white cursor-pointer disabled:opacity-40 hover:brightness-105"
+                  style={{ background: 'linear-gradient(180deg, #43d118 0%, #1d8f0c 100%)' }}
+                >
+                  {isHi ? 'लोकल मैच शुरू करें' : 'Start Local 2-Player'}
+                </button>
+              </div>
 
-                <div>
-                  <div className="flex items-baseline justify-between mb-2">
-                    <h3 className="text-base font-semibold text-[#f3efe6]">
-                      {isHi ? 'फ्रेंड्स प्राइवेट रूम' : 'Friends Private Room'}
-                    </h3>
-                    <span className="text-[11px] font-mono-num text-[#d4af6a]">SIMULATED</span>
+              {/* Private Room (Local Preview) */}
+              <div className="rounded-xl border border-[#3a75b8]/45 bg-[#061830] p-4 space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h3 className="text-base font-bold text-white">
+                    {isHi ? 'प्राइवेट रूम' : 'Friends Private Room'}
+                  </h3>
+                  <span className="text-[10px] font-mono-num text-[#ffd44d]">LOCAL PREVIEW</span>
+                </div>
+                <p className="text-[11px] text-[#a7c4e8]">
+                  Live remote invites require a multiplayer server. Use this local preview to generate or test room codes.
+                </p>
+
+                {!room ? (
+                  <div className="space-y-3 pt-1">
+                    <button
+                      type="button"
+                      data-testid="drawer-create-room-btn"
+                      onClick={handleCreateRoom}
+                      className="px-4 py-2 rounded-lg text-xs font-bold text-[#091c34] bg-[#ffd44d] hover:bg-[#ffe17d] cursor-pointer"
+                    >
+                      {isHi ? 'नया रूम बनाएं' : 'Create Private Room'}
+                    </button>
+
+                    <form onSubmit={handleJoinRoom} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={joinCodeInput}
+                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                        placeholder={isHi ? 'रूम कोड' : 'Room code'}
+                        aria-label="Join private room code"
+                        maxLength={6}
+                        className="w-36 px-3 py-2 rounded-md text-xs font-mono-num bg-[#0b2342] border border-white/20 text-white placeholder:text-[#7da0cc] focus:outline-none focus:border-[#ffd44d]"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3.5 py-2 rounded-md text-xs font-semibold bg-[#123969] border border-white/20 text-white hover:border-[#ffd44d] cursor-pointer"
+                      >
+                        {isHi ? 'जॉइन' : 'Join'}
+                      </button>
+                    </form>
+                    {roomError && <p className="text-xs text-[#ffb3ab]">{roomError}</p>}
                   </div>
-
-                  {!room ? (
-                    <div className="space-y-3">
+                ) : (
+                  <div className="p-3.5 rounded-lg border border-[#ffd44d]/40 bg-[#0b2240] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-[11px] text-[#9ebce2]">Room Code</div>
+                        <div className="font-mono-num text-lg font-bold text-[#ffe082] tracking-widest">
+                          {room.roomCode}
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        onClick={handleCreateRoom}
-                        className="px-4 py-2 rounded-md text-xs font-semibold text-[#0f1311] bg-[#d4af6a] hover:bg-[#ecd095] cursor-pointer"
+                        onClick={handleCopyCode}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs bg-[#163d70] text-white hover:text-[#ffe082] cursor-pointer"
                       >
-                        {isHi ? 'नया रूम बनाएं' : 'Create Private Room'}
+                        {copiedCode ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedCode ? 'Copied' : 'Copy'}
                       </button>
-
-                      <form onSubmit={handleJoinRoom} className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          value={joinCodeInput}
-                          onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                          placeholder={isHi ? 'रूम कोड' : 'Room code'}
-                          aria-label="Join private room code"
-                          maxLength={6}
-                          className="w-36 px-3 py-2 rounded-md text-xs font-mono-num bg-[#171c20] border border-white/15 text-[#f3efe6] placeholder:text-[#707673] focus:outline-none focus:border-[#d4af6a]"
-                        />
-                        <button
-                          type="submit"
-                          className="px-3.5 py-2 rounded-md text-xs font-medium bg-[#1a2024] border border-white/15 text-[#f3efe6] hover:border-[#d4af6a] cursor-pointer"
-                        >
-                          {isHi ? 'जॉइन' : 'Join'}
-                        </button>
-                      </form>
-                      {roomError && <p className="text-xs text-[#f0a69e]">{roomError}</p>}
                     </div>
-                  ) : (
-                    <div className="p-3.5 rounded-md border border-[#d4af6a]/35 bg-[#151b1e] space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-[11px] text-[#9fa5a2]">
-                            {isHi ? 'रूम कोड' : 'Room Code'}
-                          </div>
-                          <div className="font-mono-num text-lg font-semibold text-[#ecd095] tracking-widest">
-                            {room.roomCode}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleCopyCode}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs bg-[#1e2529] text-[#f3efe6] hover:text-[#ecd095] cursor-pointer"
-                        >
-                          {copiedCode ? <Check size={13} /> : <Copy size={13} />}
-                          {copiedCode ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
 
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
-                        <div className="text-[11px] text-[#9fa5a2]">
-                          {isHi ? 'मित्र को आमंत्रित करें' : 'Invite Friends (PlayCircle Roster Preview)'}
-                        </div>
-                        {MOCK_FRIENDS.map((f) => {
-                          const invited = room.invitedFriendIds.includes(f.id);
-                          return (
-                            <div key={f.id} className="flex items-center justify-between text-xs py-0.5">
-                              <span className="text-[#e1ddd4]">
-                                {f.name} <span className="text-[#787f7c] font-mono-num">· {f.playerId}</span>
-                              </span>
-                              <button
-                                type="button"
-                                disabled={invited}
-                                onClick={() =>
-                                  setRoom({
-                                    ...room,
-                                    invitedFriendIds: [...room.invitedFriendIds, f.id],
-                                    guestName: f.name,
-                                    guestReady: true,
-                                  })
-                                }
-                                className="text-[#d4af6a] hover:underline disabled:text-[#7a827d] cursor-pointer"
-                              >
-                                {invited ? 'Joined (Sim)' : 'Invite'}
-                              </button>
-                            </div>
-                          );
-                        })}
+                    <div className="space-y-1.5 pt-2 border-t border-white/10">
+                      <div className="text-[11px] text-[#9ebce2]">
+                        Sample Roster Preview (Offline)
                       </div>
-
-                      <div className="flex items-center gap-2 pt-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartMatch({
-                              mode: 'private_room',
-                              opponentName: room.guestName ?? 'Friend (Sim)',
-                              isSimulatedOnline: true,
-                              roomCode: room.roomCode,
-                            })
-                          }
-                          className="flex-1 py-2 rounded text-xs font-semibold text-[#0f1311] bg-[#d4af6a] hover:bg-[#ecd095] cursor-pointer"
-                        >
-                          {isHi ? 'रूम मैच शुरू करें' : 'Start Room Match'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRoom(null)}
-                          className="px-3 py-2 rounded text-xs text-[#a5aba8] hover:text-[#f3efe6] cursor-pointer"
-                        >
-                          Leave
-                        </button>
-                      </div>
+                      {MOCK_FRIENDS.map((f) => {
+                        const invited = room.invitedFriendIds.includes(f.id);
+                        return (
+                          <div key={f.id} className="flex items-center justify-between text-xs py-0.5">
+                            <span className="text-[#e6f0fc]">
+                              {f.name}{' '}
+                              <span className="text-[#86aad4] font-mono-num">· {f.playerId}</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={invited}
+                              onClick={() =>
+                                setRoom({
+                                  ...room,
+                                  invitedFriendIds: [...room.invitedFriendIds, f.id],
+                                  guestName: f.name,
+                                  guestReady: true,
+                                })
+                              }
+                              className="text-[#ffd44d] hover:underline disabled:text-[#84a6d1] cursor-pointer"
+                            >
+                              {invited ? 'Selected' : 'Select'}
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
-                  )}
-                </div>
-              </section>
+
+                    <div className="flex items-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        data-testid="drawer-start-room-btn"
+                        onClick={() =>
+                          onStartMatch({
+                            mode: 'private_room',
+                            opponentName: room.guestName ?? 'Friend (Local)',
+                            isSimulatedOnline: true,
+                            roomCode: room.roomCode,
+                          })
+                        }
+                        className="flex-1 py-2 rounded-lg text-xs font-bold text-[#091c34] bg-[#ffd44d] hover:bg-[#ffe17d] cursor-pointer"
+                      >
+                        {isHi ? 'रूम मैच शुरू करें' : 'Start Room Match'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRoom(null)}
+                        className="px-3 py-2 rounded text-xs text-[#b5d0f2] hover:text-white cursor-pointer"
+                      >
+                        Leave
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
-          {tab === 'arsenal' && (
-            <div className="space-y-8">
+          {(tab === 'arsenal' || tab === 'shop') && (
+            <div className="space-y-7">
+              {tab === 'shop' && (
+                <div className="rounded-xl border border-[#ffd44d]/35 bg-[#061830] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <Coins size={16} className="text-[#ffd44d]" />
+                      <span>Balance: {stats.coins.toLocaleString()} coins</span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#aac6ea]">
+                      All cues and table cloths are cosmetic only — physics stay 100% fair. Real-money checkout is not active in this build.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <section>
-                <h3 className="text-base font-semibold text-[#f3efe6] mb-3">
+                <h3 className="text-base font-bold text-white mb-3">
                   {isHi ? 'क्यू कलेक्शन' : 'Cue Collection'}
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -406,12 +373,13 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     return (
                       <div
                         key={cue.id}
-                        className={`p-3.5 rounded-md border ${
-                          equipped ? 'border-[#d4af6a] bg-[#1b221e]' : 'border-white/10 bg-[#151a1d]'
+                        className={`p-3.5 rounded-xl border ${
+                          equipped
+                            ? 'border-[#ffd44d] bg-[#123969]'
+                            : 'border-white/15 bg-[#061830]'
                         }`}
                       >
-                        {/* Cue preview bar */}
-                        <div className="flex items-center h-3 rounded-full overflow-hidden mb-3 bg-black/40">
+                        <div className="flex items-center h-3 rounded-full overflow-hidden mb-3 bg-black/50">
                           <div className="h-full w-2" style={{ background: cue.tipColor }} />
                           <div className="h-full flex-1" style={{ background: cue.shaftColor }} />
                           <div className="h-full w-2" style={{ background: cue.accentColor }} />
@@ -419,20 +387,20 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           <div className="h-full w-8" style={{ background: cue.wrapColor }} />
                           <div className="h-full w-3" style={{ background: cue.accentColor }} />
                         </div>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <div>
-                            <div className="text-sm font-medium text-[#f3efe6]">
+                            <div className="text-sm font-semibold text-white">
                               {isHi ? cue.nameHi : cue.name}
                             </div>
-                            <div className="text-[11px] text-[#949a97]">{cue.powerBonusLabel} · Cosmetic</div>
+                            <div className="text-[11px] text-[#9ec0ea]">{cue.powerBonusLabel} · Cosmetic</div>
                           </div>
                           <button
                             type="button"
                             onClick={() => onUnlockOrEquipCue(cue.id)}
-                            className={`px-3 py-1 rounded text-xs font-medium cursor-pointer ${
+                            className={`px-3 py-1 rounded text-xs font-bold cursor-pointer ${
                               equipped
-                                ? 'bg-[#d4af6a] text-[#0f1311]'
-                                : 'bg-[#20262a] text-[#e7e3da] hover:bg-[#2a3338]'
+                                ? 'bg-[#ffd44d] text-[#091c34]'
+                                : 'bg-[#123969] text-white hover:bg-[#194c8a]'
                             }`}
                           >
                             {equipped ? 'Equipped' : unlocked ? 'Equip' : `${cue.cost} c`}
@@ -445,8 +413,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </section>
 
               <section className="pt-6 border-t border-white/10">
-                <h3 className="text-base font-semibold text-[#f3efe6] mb-3">
-                  {isHi ? 'टेबल स्किन्स' : 'Table Skins & Cloth'}
+                <h3 className="text-base font-bold text-white mb-3">
+                  {isHi ? 'टेबल स्किन्स' : 'Table Skins & Arenas'}
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {TABLE_SKINS.map((tbl) => {
@@ -455,8 +423,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     return (
                       <div
                         key={tbl.id}
-                        className={`flex items-center justify-between gap-3 p-3.5 rounded-md border ${
-                          equipped ? 'border-[#d4af6a] bg-[#1b221e]' : 'border-white/10 bg-[#151a1d]'
+                        className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border ${
+                          equipped
+                            ? 'border-[#ffd44d] bg-[#123969]'
+                            : 'border-white/15 bg-[#061830]'
                         }`}
                       >
                         <div className="flex items-center gap-3">
@@ -465,10 +435,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             style={{ background: tbl.feltColor, borderColor: tbl.railColor }}
                           />
                           <div>
-                            <div className="text-sm font-medium text-[#f3efe6]">
+                            <div className="text-sm font-semibold text-white">
                               {isHi ? tbl.nameHi : tbl.name}
                             </div>
-                            <div className="text-[11px] text-[#949a97]">
+                            <div className="text-[11px] text-[#9ec0ea]">
                               {ENVIRONMENT_PRESETS[tbl.environmentPreset].label}
                             </div>
                           </div>
@@ -476,10 +446,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         <button
                           type="button"
                           onClick={() => onUnlockOrEquipTable(tbl.id)}
-                          className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 ${
+                          className={`px-3 py-1.5 rounded text-xs font-bold cursor-pointer shrink-0 ${
                             equipped
-                              ? 'bg-[#d4af6a] text-[#0f1311]'
-                              : 'bg-[#20262a] text-[#e7e3da] hover:bg-[#2a3338]'
+                              ? 'bg-[#ffd44d] text-[#091c34]'
+                              : 'bg-[#123969] text-white hover:bg-[#194c8a]'
                           }`}
                         >
                           {equipped ? 'Active' : unlocked ? 'Use' : `${tbl.cost} c`}
@@ -491,7 +461,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </section>
 
               <section className="pt-6 border-t border-white/10">
-                <h3 className="text-base font-semibold text-[#f3efe6] mb-3">
+                <h3 className="text-base font-bold text-white mb-3">
                   {isHi ? 'लाइटिंग वातावरण' : 'Lighting Environment'}
                 </h3>
                 <div className="flex flex-wrap gap-2">
@@ -503,10 +473,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         key={presetKey}
                         type="button"
                         onClick={() => onUpdateSettings({ environmentPreset: presetKey })}
-                        className={`px-4 py-2 rounded-md text-xs font-medium border cursor-pointer ${
+                        className={`px-4 py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
                           active
-                            ? 'bg-[#d4af6a] text-[#0f1311] border-[#d4af6a]'
-                            : 'bg-[#151a1d] text-[#d6d2c8] border-white/10 hover:border-white/25'
+                            ? 'bg-[#ffd44d] text-[#091c34] border-[#ffd44d]'
+                            : 'bg-[#061830] text-[#d6e7fa] border-white/15 hover:border-white/35'
                         }`}
                       >
                         {isHi ? p.labelHi : p.label}
@@ -518,46 +488,121 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             </div>
           )}
 
+          {tab === 'rewards' && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-[#ffd44d]/40 bg-[#061830] p-4 flex items-center gap-3">
+                <Gift size={26} className="text-[#ffd44d] shrink-0" />
+                <div>
+                  <h3 className="text-base font-bold text-white">Daily Rewards &amp; Missions</h3>
+                  <p className="text-xs text-[#aac6ea] mt-0.5">
+                    Server-verified coin payouts require a connected backend. Progress below reflects your real local matches.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {missions.map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-white/15 bg-[#061830] p-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-white">{m.title}</div>
+                      <div className="mt-2 h-2 w-full rounded-full bg-[#030d1c] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.round((m.progress / m.goal) * 100)}%`,
+                            background: m.done
+                              ? 'linear-gradient(90deg, #2ecc71, #84f570)'
+                              : 'linear-gradient(90deg, #f59e0b, #ffd44d)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="font-mono-num text-xs font-bold text-[#ffd44d] shrink-0">
+                      {m.progress}/{m.goal}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'leaderboards' && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-[#3a75b8]/45 bg-[#061830] p-4 flex items-center gap-3">
+                <Trophy size={26} className="text-[#ffd44d] shrink-0" />
+                <div>
+                  <h3 className="text-base font-bold text-white">Leaderboards</h3>
+                  <p className="text-xs text-[#aac6ea] mt-0.5">
+                    Global rankings require a live PlayCircle backend. Showing your verified local record below.
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/15 bg-[#061830] divide-y divide-white/10">
+                <div className="flex items-center justify-between px-4 py-3 text-sm">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono-num font-bold text-[#ffd44d]">#1</span>
+                    <span className="font-semibold text-white">You (Local)</span>
+                  </div>
+                  <span className="font-mono-num text-xs text-[#c7dcf7]">
+                    Rating {stats.rating} · {prog.totalWins} wins
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'clubs' && (
+            <div className="rounded-xl border border-[#3a75b8]/45 bg-[#061830] p-6 text-center space-y-3">
+              <Shield size={36} className="mx-auto text-[#ffd44d]" />
+              <h3 className="text-lg font-bold text-white">PlayCircle Clubs</h3>
+              <p className="mx-auto max-w-md text-xs text-[#b5d0f2] leading-relaxed">
+                Online clubs, club chat, and weekly club tournaments require a connected PlayCircle multiplayer server. Your personal level ({prog.level}) and match history are saved locally on this device.
+              </p>
+            </div>
+          )}
+
           {tab === 'stats' && (
             <div className="space-y-7">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-b border-white/10 pb-6">
                 <div>
-                  <div className="text-[11px] text-[#9fa5a2]">Real-Player Rating</div>
-                  <div className="font-mono-num text-2xl font-semibold text-[#ecd095]">
+                  <div className="text-[11px] text-[#9ec0ea]">Real-Player Rating</div>
+                  <div className="font-mono-num text-2xl font-bold text-[#ffd44d]">
                     {stats.rating}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#9fa5a2]">Real Matches (W/L)</div>
-                  <div className="font-mono-num text-2xl font-semibold text-[#f3efe6]">
+                  <div className="text-[11px] text-[#9ec0ea]">Real Matches (W/L)</div>
+                  <div className="font-mono-num text-2xl font-bold text-white">
                     {stats.realWins}/{stats.realLosses}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#9fa5a2]">AI Practice (W/L)</div>
-                  <div className="font-mono-num text-2xl font-semibold text-[#f3efe6]">
+                  <div className="text-[11px] text-[#9ec0ea]">AI Practice (W/L)</div>
+                  <div className="font-mono-num text-2xl font-bold text-white">
                     {stats.aiWins}/{stats.aiLosses}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#9fa5a2]">Local / Friends</div>
-                  <div className="font-mono-num text-2xl font-semibold text-[#f3efe6]">
+                  <div className="text-[11px] text-[#9ec0ea]">Local / Friends</div>
+                  <div className="font-mono-num text-2xl font-bold text-white">
                     {stats.friendsWins}/{stats.friendsMatchesPlayed}
                   </div>
                 </div>
               </div>
 
               <section>
-                <h3 className="text-sm font-semibold text-[#f3efe6] mb-3">
+                <h3 className="text-sm font-bold text-white mb-3">
                   AI Practice Breakdown (Isolated from Human Rankings)
                 </h3>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {DIFF_ORDER.map((d) => {
                     const row = stats.aiByDifficulty[d];
                     return (
-                      <div key={d} className="p-3 rounded border border-white/10 bg-[#151a1d]">
-                        <div className="text-xs font-medium text-[#d8d4c8]">{AI_PROFILES[d].name}</div>
-                        <div className="font-mono-num text-sm text-[#d4af6a] mt-1">
+                      <div key={d} className="p-3 rounded-lg border border-white/10 bg-[#061830]">
+                        <div className="text-xs font-semibold text-white">{AI_PROFILES[d].name}</div>
+                        <div className="font-mono-num text-sm text-[#ffd44d] mt-1">
                           {row.wins}W · {row.played}P
                         </div>
                       </div>
@@ -567,9 +612,9 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </section>
 
               <section>
-                <h3 className="text-sm font-semibold text-[#f3efe6] mb-3">Recent Matches</h3>
+                <h3 className="text-sm font-bold text-white mb-3">Game History</h3>
                 {stats.recentMatches.length === 0 ? (
-                  <p className="text-xs text-[#8f9592]">
+                  <p className="text-xs text-[#9ec0ea]">
                     No matches recorded yet. Finish a game to populate history.
                   </p>
                 ) : (
@@ -577,15 +622,12 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     {stats.recentMatches.map((m) => (
                       <div key={m.id} className="py-2.5 flex items-center justify-between text-xs gap-2">
                         <div className="min-w-0">
-                          <span className={m.won ? 'text-[#7be0a7] font-semibold' : 'text-[#e89f97] font-semibold'}>
+                          <span className={m.won ? 'text-[#7be0a7] font-bold' : 'text-[#ff9c94] font-bold'}>
                             {m.won ? 'WIN' : 'LOSS'}
                           </span>
-                          <span className="text-[#c9c5bc] ml-2">vs {m.opponentName}</span>
-                          {m.isSimulatedOnline && (
-                            <span className="ml-2 text-[#d4af6a] font-mono-num">[SIM]</span>
-                          )}
+                          <span className="text-[#dce9fb] ml-2">vs {m.opponentName}</span>
                         </div>
-                        <div className="text-[#8e9592] font-mono-num shrink-0">
+                        <div className="text-[#9ec0ea] font-mono-num shrink-0">
                           {m.pocketed} pocketed · {m.shots} shots · {m.date}
                         </div>
                       </div>
@@ -600,17 +642,17 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             <div className="max-w-xl space-y-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-medium text-[#f3efe6]">Language / भाषा</div>
-                  <div className="text-xs text-[#949a97]">Switch UI between English and Hindi</div>
+                  <div className="text-sm font-semibold text-white">Language / भाषा</div>
+                  <div className="text-xs text-[#9ec0ea]">Switch UI between English and Hindi</div>
                 </div>
-                <div className="flex gap-1 p-1 bg-[#181d21] rounded-md">
+                <div className="flex gap-1 p-1 bg-[#061830] rounded-md">
                   {(['en', 'hi'] as const).map((lang) => (
                     <button
                       key={lang}
                       type="button"
                       onClick={() => onUpdateSettings({ language: lang })}
-                      className={`px-3 py-1 rounded text-xs font-medium cursor-pointer ${
-                        settings.language === lang ? 'bg-[#d4af6a] text-[#0f1311]' : 'text-[#b4bab7]'
+                      className={`px-3 py-1 rounded text-xs font-bold cursor-pointer ${
+                        settings.language === lang ? 'bg-[#ffd44d] text-[#091c34]' : 'text-[#b5d0f2]'
                       }`}
                     >
                       {lang === 'en' ? 'English' : 'हिन्दी'}
@@ -622,10 +664,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               <div className="pt-4 border-t border-white/10">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                   <div>
-                    <div className="text-sm font-medium text-[#f3efe6]">
+                    <div className="text-sm font-semibold text-white">
                       {isHi ? 'गेम स्क्रीन ओरिएंटेशन' : 'Game Screen Orientation'}
                     </div>
-                    <div className="text-xs text-[#949a97]">
+                    <div className="text-xs text-[#9ec0ea]">
                       {isHi
                         ? 'मैच, बॉल और निशाना सुरक्षित रखकर तुरंत बदलें'
                         : 'Switch live — preserves match, balls, turn, score & aim'}
@@ -661,19 +703,19 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           onClick={() => onUpdateSettings({ screenOrientation: opt.id })}
                           className={`flex items-center justify-between gap-2 px-3 py-2 rounded-md border text-left transition-colors cursor-pointer ${
                             active
-                              ? 'bg-[#1c2420] border-[#d4af6a] text-[#f3efe6]'
-                              : 'bg-[#151a1d] border-white/10 text-[#b4bab7] hover:border-white/25 hover:text-[#f3efe6]'
+                              ? 'bg-[#123969] border-[#ffd44d] text-white'
+                              : 'bg-[#061830] border-white/15 text-[#b5d0f2] hover:border-white/35 hover:text-white'
                           }`}
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-semibold leading-tight whitespace-nowrap">
                               {opt.label}
                             </div>
-                            <div className="text-[10px] text-[#949a97] leading-tight whitespace-nowrap">
+                            <div className="text-[10px] text-[#9ec0ea] leading-tight whitespace-nowrap">
                               {opt.sub}
                             </div>
                           </div>
-                          {active && <Check size={14} className="text-[#d4af6a] shrink-0" />}
+                          {active && <Check size={14} className="text-[#ffd44d] shrink-0" />}
                         </button>
                       );
                     })}
@@ -683,8 +725,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div className="flex items-center justify-between pt-4 border-t border-white/10">
                 <div>
-                  <div className="text-sm font-medium text-[#f3efe6]">Graphics Quality</div>
-                  <div className="text-xs text-[#949a97]">High &amp; Ultra add subtle bloom, crisp shadows &amp; reflections</div>
+                  <div className="text-sm font-semibold text-white">Graphics Quality</div>
+                  <div className="text-xs text-[#9ec0ea]">High &amp; Ultra add crisp shadows &amp; reflections</div>
                 </div>
                 <div className="flex gap-1">
                   {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
@@ -694,8 +736,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       onClick={() => onUpdateSettings({ graphics: q })}
                       className={`px-2.5 py-1.5 rounded text-xs capitalize cursor-pointer ${
                         settings.graphics === q
-                          ? 'bg-[#d4af6a] text-[#0f1311] font-semibold'
-                          : 'bg-[#181d21] text-[#b4bab7] hover:text-[#f3efe6]'
+                          ? 'bg-[#ffd44d] text-[#091c34] font-bold'
+                          : 'bg-[#061830] text-[#b5d0f2] hover:text-white'
                       }`}
                     >
                       {q}
@@ -706,17 +748,17 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div className="flex items-center justify-between pt-4 border-t border-white/10">
                 <div>
-                  <div className="text-sm font-medium text-[#f3efe6]">Trajectory Assistance</div>
-                  <div className="text-xs text-[#949a97]">Show object-ball path, subtle contact dot &amp; rebound line</div>
+                  <div className="text-sm font-semibold text-white">Trajectory Assistance</div>
+                  <div className="text-xs text-[#9ec0ea]">Show object-ball path, contact dot &amp; rebound line</div>
                 </div>
                 <button
                   type="button"
                   aria-pressed={settings.trajectoryAssist ?? true}
                   onClick={() => onUpdateSettings({ trajectoryAssist: !(settings.trajectoryAssist ?? true) })}
-                  className={`px-3.5 py-1.5 rounded text-xs font-medium cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
                     (settings.trajectoryAssist ?? true)
-                      ? 'bg-[#1b4e38] text-[#e7f4ee]'
-                      : 'bg-[#252a2e] text-[#9fa5a2]'
+                      ? 'bg-[#1d8f0c] text-white'
+                      : 'bg-[#1b2e47] text-[#9ec0ea]'
                   }`}
                 >
                   {(settings.trajectoryAssist ?? true) ? 'On' : 'Off'}
@@ -725,13 +767,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div className="pt-4 border-t border-white/10">
                 <div className="flex justify-between text-sm mb-1">
-                  <span className="text-[#f3efe6]">Trajectory Preview Length</span>
-                  <span className="font-mono-num text-[#d4af6a]">
+                  <span className="text-white">Trajectory Preview Length</span>
+                  <span className="font-mono-num text-[#ffd44d]">
                     {Math.round(settings.guidelineLength * 100)}%
                   </span>
-                </div>
-                <div className="text-[11px] text-[#949a97] mb-1.5">
-                  Target &amp; bank rebound length — primary line always reaches the first hit
                 </div>
                 <input
                   type="range"
@@ -746,8 +785,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div className="pt-4 border-t border-white/10">
                 <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-[#f3efe6]">Aim Sensitivity</span>
-                  <span className="font-mono-num text-[#d4af6a]">
+                  <span className="text-white">Aim Sensitivity</span>
+                  <span className="font-mono-num text-[#ffd44d]">
                     {settings.aimSensitivity.toFixed(1)}×
                   </span>
                 </div>
@@ -764,8 +803,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div className="pt-4 border-t border-white/10">
                 <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-[#f3efe6]">Camera Distance</span>
-                  <span className="font-mono-num text-[#d4af6a]">
+                  <span className="text-white">Camera Distance</span>
+                  <span className="font-mono-num text-[#ffd44d]">
                     {Math.round((settings.cameraDistance ?? 1.0) * 100)}%
                   </span>
                 </div>
@@ -780,34 +819,16 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 />
               </div>
 
-              <div className="pt-4 border-t border-white/10">
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-[#f3efe6]">Camera Sensitivity</span>
-                  <span className="font-mono-num text-[#d4af6a]">
-                    {(settings.cameraSensitivity ?? 1.0).toFixed(1)}×
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Camera sensitivity"
-                  min={4}
-                  max={18}
-                  value={Math.round((settings.cameraSensitivity ?? 1.0) * 10)}
-                  onChange={(e) => onUpdateSettings({ cameraSensitivity: Number(e.target.value) / 10 })}
-                  className="pc-slider w-full"
-                />
-              </div>
-
               <div className="flex items-center justify-between pt-4 border-t border-white/10">
                 <div>
-                  <div className="text-sm font-medium text-[#f3efe6]">Audio & Procedural SFX</div>
-                  <div className="text-xs text-[#949a97]">Cue strikes, phenolic clicks, rail thumps</div>
+                  <div className="text-sm font-semibold text-white">Audio &amp; Procedural SFX</div>
+                  <div className="text-xs text-[#9ec0ea]">Cue strikes, phenolic clicks, rail thumps</div>
                 </div>
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ soundEnabled: !settings.soundEnabled })}
-                  className={`px-3.5 py-1.5 rounded text-xs font-medium cursor-pointer ${
-                    settings.soundEnabled ? 'bg-[#1b4e38] text-[#e7f4ee]' : 'bg-[#252a2e] text-[#9fa5a2]'
+                  className={`px-3.5 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                    settings.soundEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#1b2e47] text-[#9ec0ea]'
                   }`}
                 >
                   {settings.soundEnabled ? 'Enabled' : 'Muted'}
@@ -820,11 +841,11 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             <div className="space-y-7">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
                 <div>
-                  <h3 className="text-base font-semibold text-[#f3efe6]">
+                  <h3 className="text-base font-bold text-white">
                     Super Admin Control Center (Local Preview)
                   </h3>
-                  <p className="text-xs text-[#949a97]">
-                    Preserves 20% Creator / 5% Eligible User / 75% PlayCircle revenue split. Read-only live backend bridge.
+                  <p className="text-xs text-[#9ec0ea]">
+                    Preserves 20% Creator / 5% Eligible User / 75% PlayCircle revenue split.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -833,8 +854,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     onClick={() =>
                       onUpdateAdmin('TOGGLE_GAME_ENABLED', { poolEnabled: !admin.poolEnabled })
                     }
-                    className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer ${
-                      admin.poolEnabled ? 'bg-[#1b4e38] text-[#e7f4ee]' : 'bg-[#7d2e29] text-[#fbe7e5]'
+                    className={`px-3 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      admin.poolEnabled ? 'bg-[#1d8f0c] text-white' : 'bg-[#9b2c2c] text-white'
                     }`}
                   >
                     Pool: {admin.poolEnabled ? 'Enabled' : 'Disabled'}
@@ -844,8 +865,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     onClick={() =>
                       onUpdateAdmin('TOGGLE_MAINTENANCE', { maintenanceMode: !admin.maintenanceMode })
                     }
-                    className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer ${
-                      admin.maintenanceMode ? 'bg-[#8f5e1c] text-[#fff6e5]' : 'bg-[#1c2226] text-[#c3c9c5]'
+                    className={`px-3 py-1.5 rounded text-xs font-bold cursor-pointer ${
+                      admin.maintenanceMode ? 'bg-[#b56d09] text-white' : 'bg-[#123969] text-[#dce9fb]'
                     }`}
                   >
                     Maintenance: {admin.maintenanceMode ? 'ON' : 'OFF'}
@@ -853,56 +874,54 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 </div>
               </div>
 
-              {/* Revenue Split & Version Metrics */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3 rounded border border-white/10 bg-[#151a1d]">
-                  <div className="text-[11px] text-[#949a97]">Creator Share</div>
-                  <div className="font-mono-num text-xl text-[#ecd095]">{admin.revenueSplit.creatorPercent}%</div>
+                <div className="p-3 rounded-lg border border-white/10 bg-[#061830]">
+                  <div className="text-[11px] text-[#9ec0ea]">Creator Share</div>
+                  <div className="font-mono-num text-xl text-[#ffd44d]">{admin.revenueSplit.creatorPercent}%</div>
                 </div>
-                <div className="p-3 rounded border border-white/10 bg-[#151a1d]">
-                  <div className="text-[11px] text-[#949a97]">Eligible User</div>
-                  <div className="font-mono-num text-xl text-[#f3efe6]">{admin.revenueSplit.eligibleUserPercent}%</div>
+                <div className="p-3 rounded-lg border border-white/10 bg-[#061830]">
+                  <div className="text-[11px] text-[#9ec0ea]">Eligible User</div>
+                  <div className="font-mono-num text-xl text-white">{admin.revenueSplit.eligibleUserPercent}%</div>
                 </div>
-                <div className="p-3 rounded border border-white/10 bg-[#151a1d]">
-                  <div className="text-[11px] text-[#949a97]">PlayCircle</div>
-                  <div className="font-mono-num text-xl text-[#f3efe6]">{admin.revenueSplit.platformPercent}%</div>
+                <div className="p-3 rounded-lg border border-white/10 bg-[#061830]">
+                  <div className="text-[11px] text-[#9ec0ea]">PlayCircle</div>
+                  <div className="font-mono-num text-xl text-white">{admin.revenueSplit.platformPercent}%</div>
                 </div>
-                <div className="p-3 rounded border border-white/10 bg-[#151a1d]">
-                  <div className="text-[11px] text-[#949a97]">Build Version</div>
-                  <div className="font-mono-num text-sm text-[#d4af6a] mt-1">{admin.appVersion}</div>
+                <div className="p-3 rounded-lg border border-white/10 bg-[#061830]">
+                  <div className="text-[11px] text-[#9ec0ea]">Build Version</div>
+                  <div className="font-mono-num text-sm text-[#ffd44d] mt-1">{admin.appVersion}</div>
                 </div>
               </div>
 
-              {/* Honest Implementation Readiness Matrix */}
               <section>
-                <h4 className="text-sm font-semibold text-[#f3efe6] mb-2.5">
-                  Integration & Production Readiness Report
+                <h4 className="text-sm font-bold text-white mb-2.5">
+                  Integration &amp; Production Readiness Report
                 </h4>
-                <div className="overflow-x-auto border border-white/10 rounded-md">
+                <div className="overflow-x-auto border border-white/10 rounded-lg">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-[#181d21] text-[#9fa5a2]">
+                    <thead className="bg-[#0b2342] text-[#9ec0ea]">
                       <tr>
-                        <th className="py-2 px-3 font-medium">Module</th>
-                        <th className="py-2 px-3 font-medium">Status</th>
-                        <th className="py-2 px-3 font-medium">Detail</th>
+                        <th className="py-2 px-3 font-semibold">Module</th>
+                        <th className="py-2 px-3 font-semibold">Status</th>
+                        <th className="py-2 px-3 font-semibold">Detail</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/10">
+                    <tbody className="divide-y divide-white/10 bg-[#061830]">
                       {READINESS_MATRIX.map((r) => (
                         <tr key={r.module}>
-                          <td className="py-2 px-3 text-[#e8e4da] font-medium whitespace-nowrap">{r.module}</td>
+                          <td className="py-2 px-3 text-white font-medium whitespace-nowrap">{r.module}</td>
                           <td
                             className={`py-2 px-3 font-mono-num text-[11px] whitespace-nowrap ${
                               r.status === 'COMPLETE AND VERIFIED'
                                 ? 'text-[#7be0a7]'
                                 : r.status === 'SIMULATED'
-                                  ? 'text-[#ecd095]'
-                                  : 'text-[#e89f97]'
+                                  ? 'text-[#ffd44d]'
+                                  : 'text-[#ff9c94]'
                             }`}
                           >
                             {r.status}
                           </td>
-                          <td className="py-2 px-3 text-[#9ea4a1]">{r.note}</td>
+                          <td className="py-2 px-3 text-[#b5d0f2]">{r.note}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -910,32 +929,30 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 </div>
               </section>
 
-              {/* Exportable SQL Migration Blueprint */}
               <section>
                 <button
                   type="button"
                   onClick={() => setShowSql((s) => !s)}
-                  className="text-xs text-[#d4af6a] hover:underline cursor-pointer"
+                  className="text-xs text-[#ffd44d] hover:underline cursor-pointer"
                 >
                   {showSql ? 'Hide Supabase SQL Migration Blueprint' : 'View Supabase SQL Migration Blueprint'}
                 </button>
                 {showSql && (
-                  <pre className="mt-2 p-3 rounded border border-white/10 bg-[#0b0e10] text-[11px] text-[#bfc6c2] font-mono-num overflow-x-auto max-h-60 pc-scroll">
+                  <pre className="mt-2 p-3 rounded border border-white/10 bg-[#030d1c] text-[11px] text-[#cfe3fc] font-mono-num overflow-x-auto max-h-60 pc-scroll">
                     {SUPABASE_MIGRATION_BLUEPRINT}
                   </pre>
                 )}
               </section>
 
-              {/* Audit Log */}
               <section>
-                <h4 className="text-sm font-semibold text-[#f3efe6] mb-2">Admin Audit Log</h4>
+                <h4 className="text-sm font-bold text-white mb-2">Admin Audit Log</h4>
                 <div className="space-y-1.5 max-h-40 overflow-y-auto pc-scroll">
                   {admin.auditLogs.map((entry) => (
                     <div key={entry.id} className="text-[11px] py-1 border-b border-white/5 flex justify-between gap-2">
-                      <span className="text-[#c9c5bc]">
-                        <strong className="text-[#d4af6a] font-mono-num">{entry.action}</strong> — {entry.detail}
+                      <span className="text-[#dce9fb]">
+                        <strong className="text-[#ffd44d] font-mono-num">{entry.action}</strong> — {entry.detail}
                       </span>
-                      <span className="text-[#787f7c] font-mono-num shrink-0">
+                      <span className="text-[#8cb0db] font-mono-num shrink-0">
                         {entry.timestamp.slice(11, 19)}
                       </span>
                     </div>

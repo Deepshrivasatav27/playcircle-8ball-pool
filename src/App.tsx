@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AIDifficultyScreen } from './components/AIDifficultyScreen';
 import { GameOverModal } from './components/GameOverModal';
 import { LobbyModal } from './components/LobbyModal';
+import { MainLobbyScreen } from './components/MainLobbyScreen';
+import { MatchLoadingOverlay } from './components/MatchLoadingOverlay';
+import { MatchmakingScreen } from './components/MatchmakingScreen';
+import { ModeSelectionScreen } from './components/ModeSelectionScreen';
 import { PauseModal } from './components/PauseModal';
 import { PlayingHUD } from './components/PlayingHUD';
-import { TitleOverlay } from './components/TitleOverlay';
+import { VSIntroScreen } from './components/VSIntroScreen';
 import { AI_PROFILES, CUE_SKINS, TABLE_SKINS } from './game/constants';
 import { chooseAIShot } from './game/ai';
 import { poolAudio } from './game/audio';
+import {
+  INITIAL_NAV_STATE,
+  buildPendingMatchConfig,
+  getArenaLabel,
+  getBackTarget,
+  isMatchSceneVisible,
+  mapNavToAppScreen,
+  transitionNav,
+} from './game/navigation';
+import type { LobbyDrawerTab, NavScreen, NavigationState, PendingMatchConfig } from './game/navigation';
 import { PoolScene3D } from './game/PoolScene3D';
 import {
   confirmCueBallPlacement,
@@ -40,7 +55,6 @@ import {
 import type {
   AIDifficulty,
   AdminConfigState,
-  AppScreen,
   GameMode,
   GameSettings,
   MatchState,
@@ -57,17 +71,42 @@ export default function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [stats, setStats] = useState<PlayerStatsStore>(() => loadStats());
   const [admin, setAdmin] = useState<AdminConfigState>(() => loadAdminConfig());
-  const [screen, setScreen] = useState<AppScreen>('title');
-  const [lobbyOpen, setLobbyOpen] = useState(false);
-  const [lobbyInitialTab, setLobbyInitialTab] = useState<'play' | 'settings'>('play');
+  const [initialAutoMatch] = useState<MatchState | null>(() => {
+    if (
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('autostart') === '1'
+    ) {
+      return startFreshTurnTimer(
+        createInitialMatch({ mode: 'ai', aiDifficulty: 'medium' }),
+        getAuthoritativeNow(),
+      );
+    }
+    return null;
+  });
+
+  const [nav, setNav] = useState<NavigationState>(() =>
+    initialAutoMatch
+      ? {
+          current: 'ACTIVE_MATCH',
+          previous: 'MATCH_LOADING',
+          pendingMatch: buildPendingMatchConfig({
+            mode: 'ai',
+            aiDifficulty: 'medium',
+            tableSkinId: settings.tableSkinId,
+            fromScreen: 'MAIN_LOBBY',
+          }),
+          activeSessionId: initialAutoMatch.matchId,
+          lastTransitionAt: Date.now(),
+          drawerTab: null,
+        }
+      : INITIAL_NAV_STATE,
+  );
   const [windowSize, setWindowSize] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
   }));
 
-  const [match, setMatch] = useState<MatchState>(() =>
-    createInitialMatch({ mode: 'ai', aiDifficulty: 'medium' }),
-  );
+  const [match, setMatch] = useState<MatchState | null>(() => initialAutoMatch);
   const [power, setPower] = useState(0.68);
   const [spin, setSpin] = useState<SpinInput>({ x: 0, y: 0 });
   const [aimAngle, setAimAngle] = useState(0);
@@ -79,13 +118,14 @@ export default function App() {
   const [fineAim, setFineAim] = useState(false);
   const [placementValid, setPlacementValid] = useState(true);
 
-  // Refs for fresh closures inside WebGL callbacks & keyboard listeners
+  const appScreen = mapNavToAppScreen(nav.current);
+  const showMatchCanvas = isMatchSceneVisible(nav.current);
+
+  // Refs for fresh closures inside WebGL callbacks, timers & keyboard/history listeners
+  const navRef = useRef(nav);
+  navRef.current = nav;
   const matchRef = useRef(match);
   matchRef.current = match;
-  const screenRef = useRef(screen);
-  screenRef.current = screen;
-  const lobbyOpenRef = useRef(lobbyOpen);
-  lobbyOpenRef.current = lobbyOpen;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const statsRef = useRef(stats);
@@ -97,14 +137,17 @@ export default function App() {
   const aimAngleRef = useRef(aimAngle);
   aimAngleRef.current = aimAngle;
   const aiTimerRef = useRef<number | null>(null);
+  const aiAlignTimerRef = useRef<number | null>(null);
   const timeoutBannerTimerRef = useRef<number | null>(null);
   const chatBubbleTimerRef = useRef<number | null>(null);
+  const historySyncingRef = useRef(false);
 
   const { effective: effectiveOrientation, usePortraitStage } = resolveEffectiveOrientation(
     settings.screenOrientation ?? 'landscape',
     windowSize.w,
     windowSize.h,
   );
+  const isPortrait = effectiveOrientation === 'portrait';
 
   // Track viewport resize & physical mobile rotation cleanly without resetting match state
   useEffect(() => {
@@ -124,30 +167,235 @@ export default function App() {
     tryApplyNativeOrientationLock(settings.screenOrientation ?? 'landscape');
   }, [settings.screenOrientation]);
 
-  // Sync body[data-state], body[data-phase], and body[data-orientation] for accessibility & testing
+  // Sync body dataset attributes for accessibility & verification
   useEffect(() => {
-    document.body.dataset.state = screen;
-    document.body.dataset.phase = match.gameplayPhase;
+    document.body.dataset.state = appScreen;
+    document.body.dataset.nav = nav.current;
+    document.body.dataset.phase = match?.gameplayPhase ?? 'IDLE';
     document.body.dataset.orientation = effectiveOrientation;
-  }, [screen, match.gameplayPhase, effectiveOrientation]);
+  }, [appScreen, nav.current, match?.gameplayPhase, effectiveOrientation]);
 
   // Configure procedural Web Audio engine
   useEffect(() => {
     poolAudio.configure(settings.soundEnabled, settings.volume);
   }, [settings.soundEnabled, settings.volume]);
 
+  const clearAllTimers = useCallback(() => {
+    if (aiTimerRef.current !== null) {
+      window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = null;
+    }
+    if (aiAlignTimerRef.current !== null) {
+      window.clearTimeout(aiAlignTimerRef.current);
+      aiAlignTimerRef.current = null;
+    }
+    if (timeoutBannerTimerRef.current !== null) {
+      window.clearTimeout(timeoutBannerTimerRef.current);
+      timeoutBannerTimerRef.current = null;
+    }
+    if (chatBubbleTimerRef.current !== null) {
+      window.clearTimeout(chatBubbleTimerRef.current);
+      chatBubbleTimerRef.current = null;
+    }
+  }, []);
+
   const clearAITimer = useCallback(() => {
     if (aiTimerRef.current !== null) {
       window.clearTimeout(aiTimerRef.current);
       aiTimerRef.current = null;
     }
+    if (aiAlignTimerRef.current !== null) {
+      window.clearTimeout(aiAlignTimerRef.current);
+      aiAlignTimerRef.current = null;
+    }
   }, []);
+
+  useEffect(() => clearAllTimers, [clearAllTimers]);
+
+  const openDrawer = useCallback((tab: LobbyDrawerTab) => {
+    poolAudio.playUiClick();
+    setNav((prev) => ({ ...prev, drawerTab: tab }));
+  }, []);
+
+  const closeDrawer = useCallback(() => {
+    setNav((prev) => ({ ...prev, drawerTab: null }));
+  }, []);
+
+  const resetControlState = useCallback(() => {
+    setTurnSeconds(60);
+    setTimeoutBannerActive(false);
+    setChatBubble(null);
+    setSelectedBallId(null);
+    setSpin({ x: 0, y: 0 });
+    setPower(0.68);
+    setAimAngle(0);
+    setTouchMode('aim');
+    setFineAim(false);
+    setPlacementValid(true);
+    engineRef.current?.setSelectedBallId(null);
+    engineRef.current?.setSpin({ x: 0, y: 0 });
+    engineRef.current?.setPower(0.68);
+    engineRef.current?.setTouchInteractionMode('aim');
+    engineRef.current?.setFineAim(false);
+  }, []);
+
+  /**
+   * Authoritative clean exit back to MAIN_LOBBY:
+   * - Stops all pending AI/timer/chat timeouts
+   * - Releases the completed or active match session cleanly
+   * - Hides the 3D table behind the deep-blue lobby backdrop
+   * - Never reopens AI difficulty selection automatically
+   */
+  const exitToMainLobby = useCallback(() => {
+    clearAllTimers();
+    poolAudio.playUiClick();
+    resetControlState();
+    setMatch(null);
+    engineRef.current?.setAppMode('title');
+    setNav((prev) => transitionNav(prev, 'MAIN_LOBBY', { force: true }));
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [clearAllTimers, resetControlState]);
+
+  const navigateTo = useCallback((target: NavScreen, opts?: { force?: boolean; debounceMs?: number }) => {
+    poolAudio.playUiClick();
+    if (target === 'MAIN_LOBBY') {
+      exitToMainLobby();
+      return;
+    }
+    setNav((prev) =>
+      transitionNav(prev, target, {
+        debounceMs: opts?.debounceMs ?? 120,
+        force: opts?.force,
+      }),
+    );
+  }, [exitToMainLobby]);
+
+  /**
+   * Begin a fresh match via VS_INTRO -> MATCH_LOADING -> ACTIVE_MATCH.
+   * Ensures every match has a unique sessionId and never creates duplicate active sessions.
+   */
+  const beginMatchFlow = useCallback(
+    (params: {
+      mode: GameMode;
+      aiDifficulty?: AIDifficulty;
+      opponentName?: string;
+      opponentRating?: number;
+      roomCode?: string;
+      isPractice?: boolean;
+      isSimulatedOnline?: boolean;
+      skipIntro?: boolean;
+    }) => {
+      if (!admin.poolEnabled || admin.maintenanceMode) return;
+      clearAllTimers();
+      poolAudio.unlock();
+      poolAudio.playUiClick();
+
+      const pending = buildPendingMatchConfig({
+        mode: params.mode,
+        tableSkinId: settingsRef.current.tableSkinId,
+        aiDifficulty: params.aiDifficulty,
+        opponentName: params.opponentName,
+        opponentRating: params.opponentRating,
+        roomCode: params.roomCode,
+        isPractice: params.isPractice,
+        isSimulatedOnline: params.isSimulatedOnline,
+        fromScreen: navRef.current.current,
+      });
+
+      if (params.skipIntro) {
+        setNav((prev) => ({
+          ...transitionNav(prev, 'MATCH_LOADING', {
+            pendingMatch: pending,
+            activeSessionId: pending.sessionId,
+            force: true,
+          }),
+          drawerTab: null,
+        }));
+      } else {
+        setNav((prev) => ({
+          ...transitionNav(prev, 'VS_INTRO', {
+            pendingMatch: pending,
+            force: true,
+          }),
+          drawerTab: null,
+        }));
+      }
+    },
+    [admin.poolEnabled, admin.maintenanceMode, clearAllTimers],
+  );
+
+  const handleLaunchFromLoading = useCallback(() => {
+    const pending = navRef.current.pendingMatch;
+    if (!pending) {
+      exitToMainLobby();
+      return;
+    }
+
+    clearAllTimers();
+    const diff = pending.aiDifficulty ?? 'medium';
+    const nextRaw = createInitialMatch({
+      mode: pending.mode,
+      aiDifficulty: diff,
+      playerTwoName: pending.opponentName,
+      playerRating: statsRef.current.rating,
+      opponentRating: pending.opponentRating,
+      isSimulatedOnline: pending.isSimulatedOnline,
+      roomCode: pending.roomCode,
+    });
+    const next = startFreshTurnTimer(nextRaw, getAuthoritativeNow());
+
+    resetControlState();
+    setMatch(next);
+
+    engineRef.current?.syncMatchState(next.balls, next.phase, {
+      isAITurn: next.players[next.currentPlayer].isAI,
+      ballInHand: false,
+      kitchenOnly: false,
+      gameplayPhase: next.gameplayPhase,
+      activeGroup: next.players[next.currentPlayer].group,
+      openTable: next.openTable,
+      isBreakShot: next.isBreakShot,
+    });
+    engineRef.current?.setAppMode('playing');
+
+    setNav((prev) =>
+      transitionNav(prev, 'ACTIVE_MATCH', {
+        activeSessionId: pending.sessionId,
+      }),
+    );
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [clearAllTimers, exitToMainLobby, resetControlState]);
+
+  const handlePlayAgain = useCallback(() => {
+    const prevMatch = matchRef.current;
+    const prevPending = navRef.current.pendingMatch;
+    const mode: GameMode = prevPending?.mode ?? prevMatch?.mode ?? 'ai';
+    const diff: AIDifficulty | undefined =
+      prevPending?.aiDifficulty ?? prevMatch?.players[1].aiDifficulty ?? 'medium';
+
+    // Always route through fresh VS_INTRO -> MATCH_LOADING with a brand-new sessionId
+    setMatch(null);
+    beginMatchFlow({
+      mode,
+      aiDifficulty: diff,
+      opponentName: prevPending?.opponentName ?? prevMatch?.players[1].name,
+      opponentRating: prevPending?.opponentRating ?? prevMatch?.players[1].rating,
+      roomCode: prevPending?.roomCode ?? prevMatch?.roomCode,
+      isPractice: prevPending?.isPractice,
+      isSimulatedOnline: prevPending?.isSimulatedOnline ?? prevMatch?.isSimulatedOnline,
+    });
+  }, [beginMatchFlow]);
 
   const executeValidatedShot = useCallback(
     (angle: number, shotPower: number, shotSpin: SpinInput, playerIdx: 0 | 1) => {
       const current = matchRef.current;
       const engine = engineRef.current;
-      if (!engine) return;
+      if (!current || !engine) return;
       const now = getAuthoritativeNow();
 
       const cmd: ShotCommand = {
@@ -166,20 +414,24 @@ export default function App() {
       engine.setPower(shotPower);
       engine.setSpin(shotSpin);
       setTimeoutBannerActive(false);
-      setMatch((prev) => ({
-        ...stopTurnTimer(prev),
-        phase: 'shooting',
-        gameplayPhase: 'SHOT_EXECUTION',
-      }));
+      setMatch((prev) =>
+        prev
+          ? {
+              ...stopTurnTimer(prev),
+              phase: 'shooting',
+              gameplayPhase: 'SHOT_EXECUTION',
+            }
+          : prev,
+      );
       engine.launchShot(cmd.commandId, angle, shotPower, shotSpin);
     },
     [],
   );
 
-  // Schedule AI shot whenever it becomes the AI's turn in playing mode
+  // Schedule AI shot whenever it becomes the AI's turn in ACTIVE_MATCH
   useEffect(() => {
     clearAITimer();
-    if (screen !== 'playing') return;
+    if (nav.current !== 'ACTIVE_MATCH' || !match) return;
     const activePlayer = match.players[match.currentPlayer];
     if (
       activePlayer.isAI &&
@@ -188,15 +440,19 @@ export default function App() {
     ) {
       const diff = activePlayer.aiDifficulty ?? 'medium';
       const profile = AI_PROFILES[diff];
-      setMatch((prev) => ({
-        ...prev,
-        phase: 'ai_thinking',
-        gameplayPhase: 'TURN_TRANSITION',
-      }));
+      setMatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              phase: 'ai_thinking',
+              gameplayPhase: 'TURN_TRANSITION',
+            }
+          : prev,
+      );
 
       aiTimerRef.current = window.setTimeout(() => {
         const latest = matchRef.current;
-        if (screenRef.current !== 'playing' || latest.winner !== null) return;
+        if (navRef.current.current !== 'ACTIVE_MATCH' || !latest || latest.winner !== null) return;
         const plan = chooseAIShot(latest, diff);
 
         let working = latest;
@@ -217,26 +473,25 @@ export default function App() {
           }
         }
 
-        // Brief visual aim line alignment then shoot
         engineRef.current?.setAimAngle(plan.angle);
         engineRef.current?.setPower(plan.power);
         engineRef.current?.setSpin(plan.spin);
 
-        window.setTimeout(() => {
-          if (screenRef.current !== 'playing') return;
+        aiAlignTimerRef.current = window.setTimeout(() => {
+          if (navRef.current.current !== 'ACTIVE_MATCH' || !matchRef.current) return;
           executeValidatedShot(plan.angle, plan.power, plan.spin, working.currentPlayer);
         }, 420);
       }, profile.thinkMs);
     }
     return clearAITimer;
-  }, [screen, match.turnNumber, match.sequence, match.currentPlayer, clearAITimer, executeValidatedShot]);
+  }, [nav.current, match?.matchId, match?.turnNumber, match?.sequence, match?.currentPlayer, clearAITimer, executeValidatedShot]);
 
-  // Authoritative 60-second turn timer tick (only updates React when integer second changes)
+  // Authoritative 60-second turn timer tick
   useEffect(() => {
-    if (screen !== 'playing' || match.winner !== null) return;
+    if (nav.current !== 'ACTIVE_MATCH' || !match || match.winner !== null) return;
     const id = window.setInterval(() => {
       const cur = matchRef.current;
-      if (screenRef.current !== 'playing' || cur.winner !== null) return;
+      if (navRef.current.current !== 'ACTIVE_MATCH' || !cur || cur.winner !== null) return;
       const now = getAuthoritativeNow();
       const nextSec = getRemainingTurnSeconds(cur, now);
       setTurnSeconds((prev) => (prev === nextSec ? prev : nextSec));
@@ -266,17 +521,11 @@ export default function App() {
       }
     }, 250);
     return () => window.clearInterval(id);
-  }, [screen, match.winner, clearAITimer]);
-
-  useEffect(() => {
-    return () => {
-      if (timeoutBannerTimerRef.current !== null) window.clearTimeout(timeoutBannerTimerRef.current);
-      if (chatBubbleTimerRef.current !== null) window.clearTimeout(chatBubbleTimerRef.current);
-    };
-  }, []);
+  }, [nav.current, match?.matchId, match?.winner, clearAITimer]);
 
   const handleShotComplete = useCallback((result: ShotResult, commandId: string) => {
     const prev = matchRef.current;
+    if (!prev || navRef.current.current !== 'ACTIVE_MATCH') return;
     const evalRes = evaluateShotRules(prev, result, commandId);
     setMatch(evalRes.nextState);
     setTurnSeconds(getRemainingTurnSeconds(evalRes.nextState, getAuthoritativeNow()));
@@ -290,6 +539,7 @@ export default function App() {
     }
 
     if (evalRes.matchEnded) {
+      clearAITimer();
       const winnerIdx = evalRes.nextState.winner ?? 0;
       const p1 = evalRes.nextState.players[0];
       const p2 = evalRes.nextState.players[1];
@@ -308,15 +558,15 @@ export default function App() {
         isSimulatedOnline: evalRes.nextState.isSimulatedOnline,
       });
       setStats(updatedStats);
-      setScreen('gameover');
       engineRef.current?.setAppMode('gameover');
+      setNav((p) => transitionNav(p, 'MATCH_COMPLETE'));
     }
-  }, []);
+  }, [clearAITimer]);
 
   const handleHumanShoot = useCallback(() => {
     poolAudio.unlock();
     const m = matchRef.current;
-    if (screenRef.current !== 'playing') return;
+    if (navRef.current.current !== 'ACTIVE_MATCH' || !m) return;
     const active = m.players[m.currentPlayer];
     if (active.isAI) return;
     if (m.ballInHand || m.phase !== 'aiming' || m.gameplayPhase === 'CUE_BALL_PLACEMENT') return;
@@ -324,6 +574,7 @@ export default function App() {
   }, [executeValidatedShot]);
 
   const handleConfirmPlacement = useCallback(() => {
+    if (!matchRef.current) return;
     poolAudio.playUiClick();
     const res = confirmCueBallPlacement(matchRef.current);
     if (!res.ok) return;
@@ -341,6 +592,7 @@ export default function App() {
   }, []);
 
   const handleResetPlacement = useCallback(() => {
+    if (!matchRef.current) return;
     poolAudio.playUiClick();
     const next = resetCuePlacement(matchRef.current);
     setPlacementValid(true);
@@ -372,32 +624,76 @@ export default function App() {
   }, []);
 
   const handlePauseGame = useCallback(() => {
+    if (navRef.current.current !== 'ACTIVE_MATCH') return;
     const now = getAuthoritativeNow();
-    setMatch((prev) => pauseTurnTimer(prev, now));
-    setScreen('paused');
+    setMatch((prev) => (prev ? pauseTurnTimer(prev, now) : prev));
     engineRef.current?.setAppMode('paused');
+    setNav((prev) => transitionNav(prev, 'MATCH_PAUSED'));
   }, []);
 
   const handleResumeGame = useCallback(() => {
+    if (navRef.current.current !== 'MATCH_PAUSED') return;
     const now = getAuthoritativeNow();
     setMatch((prev) => {
+      if (!prev) return prev;
       const next = resumeTurnTimer(prev, now);
       setTurnSeconds(getRemainingTurnSeconds(next, now));
       return next;
     });
-    setScreen('playing');
     engineRef.current?.setAppMode('playing');
+    setNav((prev) => transitionNav(prev, 'ACTIVE_MATCH'));
   }, []);
 
   const handlePowerAdjustingChange = useCallback((active: boolean) => {
     engineRef.current?.setPowerAdjusting(active);
     setMatch((prev) => {
-      if (prev.ballInHand || prev.phase !== 'aiming') return prev;
+      if (!prev || prev.ballInHand || prev.phase !== 'aiming') return prev;
       const nextGPhase = active ? 'SHOT_POWER' : prev.isBreakShot ? 'BREAK_SETUP' : 'AIMING';
       if (prev.gameplayPhase === nextGPhase) return prev;
       return { ...prev, gameplayPhase: nextGPhase };
     });
   }, []);
+
+  // Browser / Android hardware Back button integration
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (historySyncingRef.current) {
+      historySyncingRef.current = false;
+      return;
+    }
+    try {
+      const stateTag = nav.drawerTab ? `drawer:${nav.drawerTab}` : nav.current;
+      if (window.history.state?.pcState !== stateTag) {
+        window.history.pushState({ pcState: stateTag }, '');
+      }
+    } catch {
+      // ignore in restricted sandbox frames
+    }
+  }, [nav.current, nav.drawerTab]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      historySyncingRef.current = true;
+      const cur = navRef.current;
+      if (cur.drawerTab !== null) {
+        closeDrawer();
+        return;
+      }
+      const backTarget = getBackTarget(cur);
+      if (!backTarget) return;
+      if (backTarget === 'MAIN_LOBBY') {
+        exitToMainLobby();
+      } else if (backTarget === 'MATCH_PAUSED') {
+        handlePauseGame();
+      } else if (backTarget === 'ACTIVE_MATCH' && cur.current === 'MATCH_PAUSED') {
+        handleResumeGame();
+      } else {
+        setNav((prev) => transitionNav(prev, backTarget, { force: true }));
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [closeDrawer, exitToMainLobby, handlePauseGame, handleResumeGame]);
 
   // Mount isolated Three.js canvas once
   useEffect(() => {
@@ -414,6 +710,7 @@ export default function App() {
         onShotComplete: handleShotComplete,
         onCueBallMoved: (x, z) => {
           setMatch((prev) => {
+            if (!prev) return prev;
             const res = updateCueBallPreview(prev, x, z);
             return res.ok ? res.state : prev;
           });
@@ -422,11 +719,15 @@ export default function App() {
           setPlacementValid(valid);
         },
         onSimulationStart: () => {
-          setMatch((prev) => ({
-            ...prev,
-            phase: 'simulating',
-            gameplayPhase: 'BALLS_MOVING',
-          }));
+          setMatch((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'simulating',
+                  gameplayPhase: 'BALLS_MOVING',
+                }
+              : prev,
+          );
         },
         onRequestShoot: handleHumanShoot,
         onCameraModeSync: (mode) => {
@@ -444,24 +745,21 @@ export default function App() {
     );
     engineRef.current = engine;
 
-    const initial = matchRef.current;
-    engine.syncMatchState(initial.balls, initial.phase, {
-      isAITurn: initial.players[initial.currentPlayer].isAI,
-      ballInHand: initial.ballInHand,
-      kitchenOnly: initial.ballInHandKitchenOnly,
-      gameplayPhase: initial.gameplayPhase,
-      activeGroup: initial.players[initial.currentPlayer].group,
-      openTable: initial.openTable,
-      isBreakShot: initial.isBreakShot,
-    });
-
-    // Honor ?autostart=1 for instant play / verification with a fresh 60-second turn timer
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1') {
-      const now = getAuthoritativeNow();
-      setMatch((prev) => startFreshTurnTimer(prev, now));
-      setTurnSeconds(60);
+    // Sync initial match cleanly when launched via ?autostart=1
+    const bootMatch = matchRef.current;
+    if (bootMatch && navRef.current.current === 'ACTIVE_MATCH') {
+      engine.syncMatchState(bootMatch.balls, bootMatch.phase, {
+        isAITurn: bootMatch.players[bootMatch.currentPlayer].isAI,
+        ballInHand: false,
+        kitchenOnly: false,
+        gameplayPhase: bootMatch.gameplayPhase,
+        activeGroup: bootMatch.players[bootMatch.currentPlayer].group,
+        openTable: bootMatch.openTable,
+        isBreakShot: bootMatch.isBreakShot,
+      });
       engine.setAppMode('playing');
-      setScreen('playing');
+    } else {
+      engine.setAppMode('title');
     }
 
     return () => {
@@ -472,6 +770,7 @@ export default function App() {
 
   // Sync match state into 3D scene whenever discrete match updates happen
   useEffect(() => {
+    if (!match) return;
     const active = match.players[match.currentPlayer];
     engineRef.current?.syncMatchState(match.balls, match.phase, {
       isAITurn: active.isAI,
@@ -491,61 +790,6 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setSpin(spin);
   }, [spin]);
-
-  const startNewMatch = useCallback(
-    (opts?: {
-      mode?: GameMode;
-      aiDifficulty?: AIDifficulty;
-      opponentName?: string;
-      isSimulatedOnline?: boolean;
-      roomCode?: string;
-    }) => {
-      clearAITimer();
-      poolAudio.unlock();
-      poolAudio.playUiClick();
-      const mode = opts?.mode ?? matchRef.current.mode ?? 'ai';
-      const diff = opts?.aiDifficulty ?? matchRef.current.players[1].aiDifficulty ?? 'medium';
-      const next = createInitialMatch({
-        mode,
-        aiDifficulty: diff,
-        playerTwoName: opts?.opponentName,
-        playerRating: statsRef.current.rating,
-        opponentRating: AI_PROFILES[diff].rating,
-        isSimulatedOnline: opts?.isSimulatedOnline,
-        roomCode: opts?.roomCode,
-      });
-      setMatch(next);
-      setTurnSeconds(60);
-      setTimeoutBannerActive(false);
-      setSelectedBallId(null);
-      engineRef.current?.setSelectedBallId(null);
-      setSpin({ x: 0, y: 0 });
-      setPower(0.68);
-      setAimAngle(0);
-      setTouchMode('aim');
-      setFineAim(false);
-      setPlacementValid(true);
-      setLobbyOpen(false);
-      setScreen('playing');
-      engineRef.current?.setTouchInteractionMode('aim');
-      engineRef.current?.setFineAim(false);
-
-      engineRef.current?.syncMatchState(next.balls, next.phase, {
-        isAITurn: next.players[next.currentPlayer].isAI,
-        ballInHand: false,
-        kitchenOnly: false,
-        gameplayPhase: next.gameplayPhase,
-        activeGroup: next.players[next.currentPlayer].group,
-        openTable: next.openTable,
-        isBreakShot: next.isBreakShot,
-      });
-      engineRef.current?.setAppMode('playing');
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
-    },
-    [clearAITimer],
-  );
 
   const toggleCamera = useCallback(() => {
     poolAudio.playUiClick();
@@ -645,25 +889,17 @@ export default function App() {
     );
   }, []);
 
-  // Global keyboard shortcuts (Enter/Space Start, Space Shoot, C Camera, M Mute, Esc/P Pause)
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
-      if (screenRef.current === 'title' && !lobbyOpenRef.current) {
-        if (e.code === 'Enter' || e.code === 'Space') {
-          e.preventDefault();
-          startNewMatch({ mode: 'ai', aiDifficulty: 'medium' });
-        }
+      if (navRef.current.drawerTab !== null && e.code === 'Escape') {
+        closeDrawer();
         return;
       }
 
-      if (lobbyOpenRef.current && e.code === 'Escape') {
-        setLobbyOpen(false);
-        return;
-      }
-
-      if (screenRef.current === 'playing') {
+      if (navRef.current.current === 'ACTIVE_MATCH') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
           handlePauseGame();
@@ -673,12 +909,18 @@ export default function App() {
           updateSettings({ soundEnabled: !settingsRef.current.soundEnabled });
         } else if (e.code === 'Space') {
           e.preventDefault();
-          if (matchRef.current.gameplayPhase === 'CUE_BALL_PLACEMENT' || matchRef.current.ballInHand) {
+          if (
+            matchRef.current?.gameplayPhase === 'CUE_BALL_PLACEMENT' ||
+            matchRef.current?.ballInHand
+          ) {
             return;
           }
           handleHumanShoot();
         } else if (e.code === 'Enter') {
-          if (matchRef.current.gameplayPhase === 'CUE_BALL_PLACEMENT' || matchRef.current.ballInHand) {
+          if (
+            matchRef.current?.gameplayPhase === 'CUE_BALL_PLACEMENT' ||
+            matchRef.current?.ballInHand
+          ) {
             e.preventDefault();
             handleConfirmPlacement();
           }
@@ -687,54 +929,73 @@ export default function App() {
         } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
           setPower((p) => Math.max(0.1, Number((p - 0.05).toFixed(2))));
         }
-      } else if (screenRef.current === 'paused') {
+      } else if (navRef.current.current === 'MATCH_PAUSED') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
           handleResumeGame();
         }
+      } else if (e.code === 'Escape' && navRef.current.current !== 'MAIN_LOBBY') {
+        const backTarget = getBackTarget(navRef.current);
+        if (backTarget === 'MAIN_LOBBY') exitToMainLobby();
+        else if (backTarget) navigateTo(backTarget, { force: true });
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [startNewMatch, toggleCamera, updateSettings, handleHumanShoot, handleConfirmPlacement, handlePauseGame, handleResumeGame]);
+  }, [
+    closeDrawer,
+    exitToMainLobby,
+    navigateTo,
+    toggleCamera,
+    updateSettings,
+    handleHumanShoot,
+    handleConfirmPlacement,
+    handlePauseGame,
+    handleResumeGame,
+  ]);
+
+  const activePending: PendingMatchConfig =
+    nav.pendingMatch ??
+    buildPendingMatchConfig({
+      mode: 'ai',
+      aiDifficulty: 'medium',
+      tableSkinId: settings.tableSkinId,
+      fromScreen: 'MAIN_LOBBY',
+    });
 
   return (
     <main
       className={`relative w-full h-full overflow-hidden flex items-center justify-center ${
-        usePortraitStage ? 'bg-[#120a05]' : 'bg-[#190e07]'
+        usePortraitStage ? 'bg-[#041124]' : 'bg-[#061830]'
       }`}
     >
-      {/* Orientation stage: full-bleed Landscape (default) or centered 9:16 Portrait stage on wide desktop/web */}
+      {/* Orientation stage: full-bleed Landscape (default) or centered 9:16 Portrait stage */}
       <div
         data-testid="game-stage"
         data-orientation={effectiveOrientation}
         className={`relative h-full w-full overflow-hidden bg-[#190e07] ${
           usePortraitStage
-            ? 'max-w-[min(100vw,calc(100dvh*9/16))] border-x border-[rgba(212,175,106,0.22)] shadow-[0_0_80px_rgba(0,0,0,0.85)]'
+            ? 'max-w-[min(100vw,calc(100dvh*9/16))] border-x border-[rgba(255,212,77,0.28)] shadow-[0_0_80px_rgba(0,0,0,0.85)]'
             : ''
         }`}
       >
-        {/* Isolated WebGL canvas host — React HUD updates & orientation switches never tear down the 3D scene */}
-        <div ref={canvasHostRef} className="absolute inset-0 w-full h-full touch-none select-none" />
+        {/* Isolated WebGL canvas host — hidden strictly when outside match screens */}
+        <div
+          ref={canvasHostRef}
+          data-testid="pool-canvas-host"
+          aria-hidden={!showMatchCanvas}
+          className={`absolute inset-0 w-full h-full touch-none select-none ${
+            showMatchCanvas ? 'visible opacity-100' : 'invisible opacity-0 pointer-events-none'
+          }`}
+        />
 
-        {screen === 'title' && !lobbyOpen && (
-          <TitleOverlay
-            language={settings.language}
-            onPlayNow={() => startNewMatch({ mode: 'ai', aiDifficulty: 'medium' })}
-            onOpenLobby={() => {
-              setLobbyInitialTab('play');
-              setLobbyOpen(true);
-            }}
-          />
-        )}
-
-        {screen === 'playing' && (
+        {nav.current === 'ACTIVE_MATCH' && match && (
           <PlayingHUD
             match={match}
             language={settings.language}
             cameraMode={settings.cameraMode}
-            isPortraitLayout={effectiveOrientation === 'portrait'}
+            isPortraitLayout={isPortrait}
             touchMode={touchMode}
             fineAim={fineAim}
             placementValid={placementValid}
@@ -786,58 +1047,156 @@ export default function App() {
             }}
             onToggleSound={() => updateSettings({ soundEnabled: !settings.soundEnabled })}
             onSendQuickChat={handleSendQuickChat}
-            onOpenSettings={() => {
-              poolAudio.playUiClick();
-              setLobbyInitialTab('settings');
-              setLobbyOpen(true);
-            }}
+            onOpenSettings={() => openDrawer('settings')}
             onSafeAreaChange={handleSafeAreaChange}
             onPause={handlePauseGame}
           />
         )}
       </div>
 
-      {screen === 'paused' && !lobbyOpen && (
+      {/* MAIN LOBBY */}
+      {nav.current === 'MAIN_LOBBY' && (
+        <MainLobbyScreen
+          language={settings.language}
+          stats={stats}
+          admin={admin}
+          isPortrait={isPortrait}
+          onPlay1v1={() => navigateTo('MODE_SELECTION')}
+          onPlayWithFriends={() => openDrawer('friends')}
+          onPlayVsAI={() => navigateTo('AI_DIFFICULTY_SELECTION')}
+          onPrivateRoom={() => openDrawer('friends')}
+          onPracticeMode={() =>
+            beginMatchFlow({
+              mode: 'ai',
+              aiDifficulty: 'beginner',
+              isPractice: true,
+            })
+          }
+          onOpenDrawer={openDrawer}
+        />
+      )}
+
+      {/* MODE SELECTION (Play 1 on 1) */}
+      {nav.current === 'MODE_SELECTION' && (
+        <ModeSelectionScreen
+          language={settings.language}
+          isPortrait={isPortrait}
+          onBack={exitToMainLobby}
+          onRandomMatchmaking={() => navigateTo('MATCHMAKING')}
+          onCasualMatch={() => navigateTo('AI_DIFFICULTY_SELECTION')}
+          onFriendsMatch={() =>
+            beginMatchFlow({
+              mode: 'local',
+              opponentName: 'Player 2',
+            })
+          }
+          onPrivateRoom={() => openDrawer('friends')}
+        />
+      )}
+
+      {/* AI DIFFICULTY SELECTION */}
+      {nav.current === 'AI_DIFFICULTY_SELECTION' && (
+        <AIDifficultyScreen
+          language={settings.language}
+          isPortrait={isPortrait}
+          selectedTableSkinId={settings.tableSkinId}
+          unlockedTableIds={stats.unlockedTableIds}
+          onSelectTableSkin={(tableId) => {
+            const skin = TABLE_SKINS.find((t) => t.id === tableId);
+            if (!skin) return;
+            updateSettings({ tableSkinId: tableId, environmentPreset: skin.environmentPreset });
+          }}
+          onBack={exitToMainLobby}
+          onStartAI={(difficulty) =>
+            beginMatchFlow({
+              mode: 'ai',
+              aiDifficulty: difficulty,
+            })
+          }
+        />
+      )}
+
+      {/* MATCHMAKING (Honest server availability check — zero fake humans) */}
+      {nav.current === 'MATCHMAKING' && (
+        <MatchmakingScreen
+          language={settings.language}
+          isPortrait={isPortrait}
+          stats={stats}
+          arenaName={getArenaLabel(settings.tableSkinId)}
+          onCancel={() => navigateTo('MODE_SELECTION', { force: true })}
+          onPlayVsAI={() => navigateTo('AI_DIFFICULTY_SELECTION', { force: true })}
+          onOpenFriends={() => openDrawer('friends')}
+        />
+      )}
+
+      {/* VS INTRODUCTION */}
+      {nav.current === 'VS_INTRO' && (
+        <VSIntroScreen
+          language={settings.language}
+          isPortrait={isPortrait}
+          stats={stats}
+          pendingMatch={activePending}
+          onCancel={() => {
+            const back = getBackTarget(nav);
+            if (back === 'MAIN_LOBBY' || !back) exitToMainLobby();
+            else navigateTo(back, { force: true });
+          }}
+          onProceedToLoad={() => navigateTo('MATCH_LOADING', { force: true })}
+        />
+      )}
+
+      {/* MATCH LOADING (Verified sequential init) */}
+      {nav.current === 'MATCH_LOADING' && (
+        <MatchLoadingOverlay
+          isPortrait={isPortrait}
+          pendingMatch={activePending}
+          onReady={handleLaunchFromLoading}
+          onCancel={exitToMainLobby}
+        />
+      )}
+
+      {/* MATCH PAUSED */}
+      {nav.current === 'MATCH_PAUSED' && !nav.drawerTab && (
         <PauseModal
           language={settings.language}
           onResume={handleResumeGame}
-          onOpenSettings={() => {
-            setLobbyInitialTab('settings');
-            setLobbyOpen(true);
-          }}
-          onRestart={() => startNewMatch()}
-          onOpenLobby={() => {
-            setLobbyInitialTab('play');
-            setLobbyOpen(true);
-          }}
-          onTitle={() => {
-            clearAITimer();
-            setScreen('title');
-            engineRef.current?.setAppMode('title');
-          }}
+          onOpenSettings={() => openDrawer('settings')}
+          onRestart={handlePlayAgain}
+          onReturnToLobby={exitToMainLobby}
         />
       )}
 
-      {screen === 'gameover' && !lobbyOpen && (
+      {/* MATCH COMPLETE */}
+      {nav.current === 'MATCH_COMPLETE' && match && (
         <GameOverModal
           match={match}
+          stats={stats}
           language={settings.language}
-          onPlayAgain={() => startNewMatch()}
-          onOpenLobby={() => {
-            setLobbyInitialTab('play');
-            setLobbyOpen(true);
-          }}
+          isPortrait={isPortrait}
+          tableSkinId={settings.tableSkinId}
+          onPlayAgain={handlePlayAgain}
+          onReturnToLobby={exitToMainLobby}
         />
       )}
 
-      {lobbyOpen && (
+      {/* UTILITY DRAWER (Clubs, Cues, Rewards, Leaderboards, Shop, Friends/Room, Stats, Settings, Admin) */}
+      {nav.drawerTab && (
         <LobbyModal
-          initialTab={lobbyInitialTab}
+          initialTab={nav.drawerTab}
           settings={settings}
           stats={stats}
           admin={admin}
-          onClose={() => setLobbyOpen(false)}
-          onStartMatch={(opts) => startNewMatch(opts)}
+          onClose={closeDrawer}
+          onStartMatch={(opts) => {
+            closeDrawer();
+            beginMatchFlow({
+              mode: opts.mode,
+              aiDifficulty: opts.aiDifficulty,
+              opponentName: opts.opponentName,
+              isSimulatedOnline: opts.isSimulatedOnline,
+              roomCode: opts.roomCode,
+            });
+          }}
           onUpdateSettings={updateSettings}
           onUnlockOrEquipCue={handleUnlockOrEquipCue}
           onUnlockOrEquipTable={handleUnlockOrEquipTable}

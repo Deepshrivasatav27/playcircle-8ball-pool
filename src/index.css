@@ -108,12 +108,70 @@ input[type='range'].pc-slider::-moz-range-thumb {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes pcVsPop {
+  0% { opacity: 0; transform: scale(0.72); }
+  70% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes pcCardSlideLeft {
+  from { opacity: 0; transform: translateX(-22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes pcCardSlideRight {
+  from { opacity: 0; transform: translateX(22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes pcSpinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pcSlotCycle {
+  0% { transform: translateY(100%); opacity: 0; }
+  20% { transform: translateY(0%); opacity: 1; }
+  80% { transform: translateY(0%); opacity: 1; }
+  100% { transform: translateY(-100%); opacity: 0; }
+}
+
 .pc-fade-in {
   animation: pcFadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.pc-vs-pop {
+  animation: pcVsPop 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pc-slide-left {
+  animation: pcCardSlideLeft 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pc-slide-right {
+  animation: pcCardSlideRight 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pc-spin-slow {
+  animation: pcSpinSlow 18s linear infinite;
+}
+
+.pc-spin-fast {
+  animation: pcSpinSlow 1.4s linear infinite;
+}
+
+.pc-slot-cycle {
+  animation: pcSlotCycle 0.9s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pc-fade-in {
+  .pc-fade-in,
+  .pc-vs-pop,
+  .pc-slide-left,
+  .pc-slide-right,
+  .pc-spin-slow,
+  .pc-spin-fast,
+  .pc-slot-cycle {
     animation: none;
   }
 }
