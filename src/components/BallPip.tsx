@@ -14,6 +14,8 @@ export const BallPip: React.FC<BallPipProps> = ({
   pocketed = false,
   active = false,
 }) => {
+  const uid = React.useId();
+  const clipId = `stripe-clip-${id}-${uid}`;
   const palette = BALL_PALETTE[id];
   if (!palette) return null;
 
@@ -34,9 +36,9 @@ export const BallPip: React.FC<BallPipProps> = ({
           cy="12"
           r="11.3"
           fill="none"
-          stroke="#d4af6a"
-          strokeWidth="1.2"
-          opacity="0.82"
+          stroke="#f2cc6c"
+          strokeWidth="1.25"
+          opacity="0.88"
         />
       )}
       <circle
@@ -48,7 +50,7 @@ export const BallPip: React.FC<BallPipProps> = ({
         strokeWidth="1.1"
       />
       {palette.isStripe && (
-        <clipPath id={`stripe-clip-${id}`}>
+        <clipPath id={clipId}>
           <circle cx="12" cy="12" r="9.7" />
         </clipPath>
       )}
@@ -59,7 +61,7 @@ export const BallPip: React.FC<BallPipProps> = ({
           width="22"
           height="11.6"
           fill={palette.hex}
-          clipPath={`url(#stripe-clip-${id})`}
+          clipPath={`url(#${clipId})`}
         />
       )}
       {id !== 0 && (

@@ -6,6 +6,7 @@ import {
   PHYSICS_VERSION,
 } from './constants';
 import { cloneBalls, isValidCuePlacement } from './physics';
+import { getTurnKey, TURN_DURATION_MS } from './turnTimer';
 import type {
   AIDifficulty,
   BallGroup,
@@ -35,6 +36,22 @@ export function getRemainingBallsForGroup(balls: BallState[], group: BallGroup):
 export function isPlayerOnEightBall(balls: BallState[], group: BallGroup | null): boolean {
   if (!group) return false;
   return getRemainingBallsForGroup(balls, group).length === 0;
+}
+
+/** Single source of truth determining if striking `ballId` first is legal under current 8-Ball state */
+export function isLegalFirstContactBall(
+  ballId: number,
+  balls: BallState[],
+  activeGroup: BallGroup | null,
+  openTable: boolean,
+  isBreakShot: boolean,
+): boolean {
+  if (ballId <= 0) return false;
+  if (isBreakShot) return true;
+  if (openTable) return ballId !== 8;
+  if (!activeGroup) return ballId !== 8;
+  if (isPlayerOnEightBall(balls, activeGroup)) return ballId === 8;
+  return getBallGroup(ballId) === activeGroup;
 }
 
 /**
@@ -149,8 +166,9 @@ export function createInitialMatch(options: {
     bestRun: 0,
   };
 
+  const now = Date.now();
   return {
-    matchId: options.matchId ?? `match_${Date.now()}`,
+    matchId: options.matchId ?? `match_${now}`,
     mode: options.mode,
     physicsVersion: PHYSICS_VERSION,
     sequence: 0,
@@ -170,8 +188,13 @@ export function createInitialMatch(options: {
     lastFoul: null,
     lastEventMessage: 'Break shot — aim at the rack',
     pocketedHistory: [],
-    startedAt: Date.now(),
+    startedAt: now,
     endedAt: null,
+    turnDurationMs: TURN_DURATION_MS,
+    turnStartedAt: now,
+    turnExpiresAt: now + TURN_DURATION_MS,
+    turnRemainingMs: TURN_DURATION_MS,
+    lastTimeoutTurnKey: null,
     rules: { ...DEFAULT_RULES, ...options.rules },
     isSimulatedOnline: Boolean(options.isSimulatedOnline),
     roomCode: options.roomCode,
@@ -196,6 +219,9 @@ export function validateShotCommand(
   if (cmd.playerIndex !== state.currentPlayer) {
     return { valid: false, reason: 'Not your turn' };
   }
+  if (state.turnExpiresAt !== null && cmd.timestamp >= state.turnExpiresAt) {
+    return { valid: false, reason: 'Turn expired — time out' };
+  }
   if (state.processedCommandIds.includes(cmd.commandId)) {
     return { valid: false, reason: 'Duplicate command rejected (idempotent)' };
   }
@@ -216,6 +242,55 @@ export function validateShotCommand(
     return { valid: false, reason: 'Cue tip spin offset out of bounds' };
   }
   return { valid: true };
+}
+
+/**
+ * Authoritative, idempotent 60-second turn expiration.
+ * Never registers a shot, never invents a foul/scratch, never moves/pockets balls,
+ * and prevents duplicate timeout transitions for the same turn.
+ */
+export function expireTurnTimeout(
+  state: MatchState,
+  nowMs = Date.now(),
+): { expired: boolean; state: MatchState; reason?: string } {
+  if (state.winner !== null || state.phase === 'finished') {
+    return { expired: false, state, reason: 'Match already completed' };
+  }
+  if (state.phase === 'shooting' || state.phase === 'simulating') {
+    return { expired: false, state, reason: 'Cannot time out while shot is in progress' };
+  }
+  if (state.turnExpiresAt === null) {
+    return { expired: false, state, reason: 'Timer is paused or inactive' };
+  }
+  if (nowMs < state.turnExpiresAt) {
+    return { expired: false, state, reason: 'Turn has not expired yet' };
+  }
+  const turnKey = getTurnKey(state);
+  if (state.lastTimeoutTurnKey === turnKey) {
+    return { expired: false, state, reason: 'Duplicate timeout ignored (idempotent)' };
+  }
+
+  const oppIdx: 0 | 1 = state.currentPlayer === 0 ? 1 : 0;
+  const duration = state.turnDurationMs || TURN_DURATION_MS;
+
+  return {
+    expired: true,
+    state: {
+      ...state,
+      currentPlayer: oppIdx,
+      turnNumber: state.turnNumber + 1,
+      ballInHand: false,
+      ballInHandKitchenOnly: false,
+      phase: 'aiming',
+      gameplayPhase: 'AIMING',
+      lastFoul: null,
+      lastEventMessage: "TIME OUT — OPPONENT'S TURN",
+      turnStartedAt: nowMs,
+      turnExpiresAt: nowMs + duration,
+      turnRemainingMs: duration,
+      lastTimeoutTurnKey: turnKey,
+    },
+  };
 }
 
 /** Update cue ball position live during CUE_BALL_PLACEMENT without exiting placement mode */
@@ -470,6 +545,9 @@ export function evaluateShotRules(
         ballInHandKitchenOnly: false,
         pocketedHistory: [...prevState.pocketedHistory, ...pocketed],
         endedAt: Date.now(),
+        turnStartedAt: null,
+        turnExpiresAt: null,
+        turnRemainingMs: 0,
       },
       foul,
       foulReason,
@@ -576,6 +654,9 @@ export function evaluateShotRules(
       lastFoul: foulReason,
       lastEventMessage: message,
       pocketedHistory: [...prevState.pocketedHistory, ...pocketed],
+      turnStartedAt: Date.now(),
+      turnExpiresAt: Date.now() + (prevState.turnDurationMs || TURN_DURATION_MS),
+      turnRemainingMs: prevState.turnDurationMs || TURN_DURATION_MS,
     },
     foul,
     foulReason,

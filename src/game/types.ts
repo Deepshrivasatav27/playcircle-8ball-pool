@@ -114,6 +114,7 @@ export interface AimPrediction {
   deflectEndZ: number;
   hitCushion: boolean;
   hitPocketIndex: number | null;
+  reboundPocketIndex: number | null;
   distance: number;
 }
 
@@ -167,6 +168,11 @@ export interface MatchState {
   pocketedHistory: number[];
   startedAt: number;
   endedAt: number | null;
+  turnDurationMs: number;
+  turnStartedAt: number | null;
+  turnExpiresAt: number | null;
+  turnRemainingMs: number;
+  lastTimeoutTurnKey: string | null;
   rules: RulesConfig;
   isSimulatedOnline: boolean;
   roomCode?: string;
@@ -229,7 +235,9 @@ export interface GameSettings {
   language: Language;
   graphics: GraphicsQuality;
   guidelineLength: number; // 0.35 to 1.0
-  trajectoryAssist: boolean; // optional target/rebound prediction lines & tiny contact point
+  guidelineEnabled: boolean; // primary cue-ball aiming line toggle
+  trajectoryAssist: boolean; // optional target/deflection prediction lines & contact pip
+  bankShotEnabled: boolean; // optional cushion rebound bank-shot prediction line
   aimSensitivity: number; // 0.4 to 1.8
   cameraDistance: number; // 0.72 to 1.45 (immersive player view distance multiplier)
   cameraSensitivity: number; // 0.4 to 1.8 (camera orbit/follow sensitivity)

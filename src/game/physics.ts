@@ -635,6 +635,7 @@ export function predictShotGuide(
   const cue = balls.find((b) => b.id === 0);
   if (!cue || cue.pocketed) return null;
 
+  const fullDiag = Math.hypot(HALF_LENGTH * 2, HALF_WIDTH * 2) + 0.5;
   const dirX = Math.cos(angle);
   const dirZ = Math.sin(angle);
   const firstHit = traceBallRay(balls, cue.x, cue.z, dirX, dirZ, [0], maxDistance);
@@ -651,6 +652,7 @@ export function predictShotGuide(
   let deflectDirZ = 0;
   let deflectEndX = firstHit.x;
   let deflectEndZ = firstHit.z;
+  let reboundPocketIndex: number | null = null;
 
   if (firstHit.ballId !== null) {
     const target = balls.find((b) => b.id === firstHit.ballId)!;
@@ -662,7 +664,7 @@ export function predictShotGuide(
     targetDirX = nx / len;
     targetDirZ = nz / len;
 
-    // Trace target ball path clipped cleanly at next obstructing ball, rail, or pocket
+    // Trace full-length target ball path clipped cleanly at next obstructing ball, rail, or pocket
     const targetTrace = traceBallRay(
       balls,
       target.x,
@@ -670,13 +672,13 @@ export function predictShotGuide(
       targetDirX,
       targetDirZ,
       [0, target.id],
-      1.85,
+      fullDiag,
     );
     targetEndX = targetTrace.x;
     targetEndZ = targetTrace.z;
     targetPocketIndex = targetTrace.pocketIndex;
 
-    // Tangent direction for cue ball stun deflection, clipped against obstacles
+    // Tangent direction for cue ball stun deflection, clipped cleanly against obstacles
     const dot = dirX * targetDirX + dirZ * targetDirZ;
     const dx = dirX - targetDirX * dot;
     const dz = dirZ - targetDirZ * dot;
@@ -691,7 +693,7 @@ export function predictShotGuide(
         deflectDirX,
         deflectDirZ,
         [0, target.id],
-        0.62,
+        0.54,
       );
       deflectEndX = defTrace.x;
       deflectEndZ = defTrace.z;
@@ -721,10 +723,11 @@ export function predictShotGuide(
       deflectDirX,
       deflectDirZ,
       [0],
-      1.6,
+      fullDiag,
     );
     deflectEndX = reboundTrace.x;
     deflectEndZ = reboundTrace.z;
+    reboundPocketIndex = reboundTrace.pocketIndex;
   }
 
   return {
@@ -746,6 +749,7 @@ export function predictShotGuide(
     deflectEndZ,
     hitCushion: firstHit.hitCushion,
     hitPocketIndex: firstHit.pocketIndex,
+    reboundPocketIndex,
     distance: firstHit.t,
   };
 }

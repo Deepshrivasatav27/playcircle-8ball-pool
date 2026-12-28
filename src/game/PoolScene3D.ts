@@ -30,7 +30,7 @@ import {
   stepPhysics,
   type CuePlacementViolation,
 } from './physics';
-import { createStandardRack } from './rules';
+import { createStandardRack, isLegalFirstContactBall } from './rules';
 import {
   createBallRoughnessTexture,
   createBallTexture,
@@ -40,10 +40,12 @@ import {
   createCueWrapTexture,
   createFeltTextures,
   createFloorTextures,
+  createProhibitionMarkerTexture,
   createWallTexture,
   createWoodTextures,
 } from './textures';
 import type {
+  BallGroup,
   BallState,
   CameraMode,
   CueSkin,
@@ -65,6 +67,7 @@ export interface PoolSceneCallbacks {
   onSimulationStart?: () => void;
   onRequestShoot: () => void;
   onCameraModeSync?: (mode: CameraMode) => void;
+  onTargetBallSelect?: (ballId: number | null) => void;
 }
 
 interface ParticleSlot {
@@ -93,8 +96,25 @@ const _ndc = new THREE.Vector2();
 const _feltPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(TABLE_SURFACE_Y + BALL_RADIUS));
 const _dummy = new THREE.Object3D();
 
-const TABLE_OUTER_HALF_X = HALF_LENGTH + RAIL_WIDTH + 0.04;
-const TABLE_OUTER_HALF_Z = HALF_WIDTH + RAIL_WIDTH + 0.04;
+const CUSHION_THICKNESS = 0.032;
+const TABLE_OUTER_HALF_X = HALF_LENGTH + CUSHION_THICKNESS + RAIL_WIDTH;
+const TABLE_OUTER_HALF_Z = HALF_WIDTH + CUSHION_THICKNESS + RAIL_WIDTH;
+
+function createDashedRibbonTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 8;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 64, 8);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 38, 8);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function normalizeAngleDelta(delta: number): number {
   let d = delta;
@@ -185,28 +205,36 @@ export class PoolScene3D {
 
   // Aiming guides & ball-in-hand halo
   private aimGroup!: THREE.Group;
-  private aimLine!: THREE.Line;
-  private objLine!: THREE.Line;
-  private objLineMat!: THREE.LineDashedMaterial;
-  private deflectLine!: THREE.Line;
-  private deflectLineMat!: THREE.LineDashedMaterial;
+  private aimRibbon!: THREE.Mesh;
+  private aimRibbonMat!: THREE.MeshBasicMaterial;
+  private objRibbon!: THREE.Mesh;
+  private objRibbonMat!: THREE.MeshBasicMaterial;
+  private objDashTex!: THREE.CanvasTexture;
+  private deflectRibbon!: THREE.Mesh;
+  private deflectRibbonMat!: THREE.MeshBasicMaterial;
+  private deflectDashTex!: THREE.CanvasTexture;
   private ghostRing!: THREE.Mesh;
   private ghostRingMat!: THREE.MeshBasicMaterial;
+  private ghostOuterRing!: THREE.Mesh;
+  private ghostOuterRingMat!: THREE.MeshBasicMaterial;
+  private selectedBallRing!: THREE.Mesh;
+  private selectedBallRingMat!: THREE.MeshBasicMaterial;
+  private illegalMarker!: THREE.Sprite;
+  private illegalMarkerTex!: THREE.CanvasTexture;
   private lastAimGuide: {
     distance: number;
     targetBallId: number | null;
+    isTargetLegal: boolean | null;
     hitX: number;
     hitZ: number;
     hitCushion: boolean;
     hitPocketIndex: number | null;
     targetPocketIndex: number | null;
+    reboundPocketIndex: number | null;
   } | null = null;
   private handHalo!: THREE.Mesh;
   private handHaloMat!: THREE.MeshBasicMaterial;
   private kitchenZone!: THREE.Mesh;
-  private aimLinePositions: Float32Array;
-  private objLinePositions: Float32Array;
-  private deflectLinePositions: Float32Array;
 
   // Pooled zero-GC chalk/impact particles
   private particleMesh!: THREE.InstancedMesh;
@@ -217,6 +245,9 @@ export class PoolScene3D {
   private mode: 'title' | 'playing' | 'paused' | 'gameover' = 'title';
   private phase: MatchPhase = 'aiming';
   private gameplayPhase = 'BREAK_SETUP';
+  private activeGroup: BallGroup | null = null;
+  private openTable = true;
+  private isBreakShot = true;
   private isAITurn = false;
   private ballInHand = false;
   private kitchenOnly = false;
@@ -224,8 +255,11 @@ export class PoolScene3D {
   private aimAngle = 0;
   private power = 0.62;
   private spin: SpinInput = { x: 0, y: 0 };
-  private guidelineLength = 0.85;
+  private guidelineLength = 0.92;
+  private guidelineEnabled = true;
   private trajectoryAssist = true;
+  private bankShotEnabled = true;
+  private selectedBallId: number | null = null;
   private aimSensitivity = 1.0;
   private fineAim = false;
   private touchMode: 'aim' | 'orbit' = 'aim';
@@ -233,23 +267,23 @@ export class PoolScene3D {
   private screenOrientation: ScreenOrientationPreference = 'landscape';
   private placementInvalid = false;
 
-  // Safe-area insets (pixels) so all 6 pockets fit strictly between top HUD & bottom dock
-  private safeTopPx = 72;
-  private safeBottomPx = 112;
-  private safeSidePx = 24;
+  // Safe-area insets (pixels) so all 6 pockets fit strictly between top HUD, bottom dock, and side sliders
+  private safeTopPx = 76;
+  private safeBottomPx = 104;
+  private safeSidePx = 104;
 
-  // Camera rig damping state (elevated standard 3/4 default, precision aim & full-table overhead presets)
+  // Camera rig damping state (horizontal Standard view matching club reference, Precision aim & Overhead presets)
   private cameraDistance = 1.0;
   private cameraSensitivity = 1.0;
-  private camYaw = Math.PI;
-  private camPitch = 0.78;
+  private camYaw = Math.PI * 0.5;
+  private camPitch = 1.08;
   private camZoom = 1.0;
   private topZoom = 1.0;
   private userOrbitActive = false;
   private cameraDirtySnap = true;
   private lastCameraMode: CameraMode = 'standard';
   private lastAspectPortrait = false;
-  private lookTarget = new THREE.Vector3(0.4, TABLE_SURFACE_Y, 0);
+  private lookTarget = new THREE.Vector3(0, TABLE_SURFACE_Y, 0);
   private lookTargetInit = false;
   private titleAngle = 0.45;
   private trauma = 0;
@@ -276,10 +310,14 @@ export class PoolScene3D {
   private isDraggingAim = false;
   private isOrbitingCam = false;
   private isDraggingCueBall = false;
-  private dragStartPointerAngle = 0;
-  private dragStartAimAngle = 0;
+  private lastTopdownAngle: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerDownTime = 0;
+  private pointerDownBallId: number | null = null;
+  private lastPointerEventTime = 0;
   private lastWorldHit: { x: number; z: number } | null = null;
   private activePointerId: number | null = null;
   private pointerCaptured = false;
@@ -313,7 +351,9 @@ export class PoolScene3D {
     this.cameraMode = initialSettings.cameraMode;
     this.screenOrientation = initialSettings.screenOrientation ?? 'landscape';
     this.guidelineLength = initialSettings.guidelineLength;
+    this.guidelineEnabled = initialSettings.guidelineEnabled ?? true;
     this.trajectoryAssist = initialSettings.trajectoryAssist ?? true;
+    this.bankShotEnabled = initialSettings.bankShotEnabled ?? true;
     this.aimSensitivity = initialSettings.aimSensitivity;
     this.cameraDistance = Math.max(0.72, Math.min(1.45, initialSettings.cameraDistance ?? 1.0));
     this.cameraSensitivity = Math.max(0.4, Math.min(1.8, initialSettings.cameraSensitivity ?? 1.0));
@@ -357,11 +397,11 @@ export class PoolScene3D {
     this.scene.environment = this.envRT.texture;
     this.scene.environmentIntensity = 0.48;
 
-    // Camera (natural 40° desktop / 54° portrait FOV to avoid fisheye distortion)
+    // Camera (natural 40° desktop / 52° portrait FOV to avoid fisheye distortion & near-clipping of cue stick)
     const initAspect = width / height;
-    const initFov = initAspect < 1.05 ? 54 : 40;
-    this.camera = new THREE.PerspectiveCamera(initFov, initAspect, 0.05, 28);
-    this.camera.position.set(-1.5, 1.15, 0.0);
+    const initFov = initAspect < 1.05 ? 52 : 40;
+    this.camera = new THREE.PerspectiveCamera(initFov, initAspect, 0.04, 28);
+    this.camera.position.set(-1.5, 1.35, 0.0);
     this.camera.lookAt(0.25, TABLE_SURFACE_Y, 0);
 
     // Subtle selective bloom post-processing (hardware WebGL only; bypassed on software WebGL)
@@ -370,18 +410,13 @@ export class PoolScene3D {
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.13,
-        0.32,
-        0.94,
+        0.04,
+        0.18,
+        1.15,
       );
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
     }
-
-    // Pre-allocate guide geometry buffers
-    this.aimLinePositions = new Float32Array(6);
-    this.objLinePositions = new Float32Array(6);
-    this.deflectLinePositions = new Float32Array(6);
 
     // Build scene hierarchy
     this.buildLighting();
@@ -408,7 +443,12 @@ export class PoolScene3D {
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onPointerCancelBound = this.handlePointerCancel.bind(this);
-    this.onLostPointerCaptureBound = this.handlePointerCancel.bind(this);
+    this.onLostPointerCaptureBound = (e: Event) => {
+      const pe = e as PointerEvent;
+      if (this.activePointerId !== null && pe.pointerId === this.activePointerId) {
+        this.pointerCaptured = false;
+      }
+    };
     this.onWheelBound = this.handleWheel.bind(this);
     this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
     this.onKeyDownBound = this.handleKeyDown.bind(this);
@@ -463,6 +503,7 @@ export class PoolScene3D {
             isDraggingAim: this.isDraggingAim,
             isOrbitingCam: this.isOrbitingCam,
             isDraggingCueBall: this.isDraggingCueBall,
+            aimingAllowed: this.isAimingAllowed(),
             ballInHand: this.ballInHand,
             cameraMode: this.cameraMode,
             screenOrientation: this.screenOrientation,
@@ -477,7 +518,27 @@ export class PoolScene3D {
             },
             ballCount: this.ballsState.filter((b) => !b.pocketed).length,
             aimGuide: this.lastAimGuide,
+            cameraPose: {
+              pos: {
+                x: Number(this.camera.position.x.toFixed(4)),
+                y: Number(this.camera.position.y.toFixed(4)),
+                z: Number(this.camera.position.z.toFixed(4)),
+              },
+              look: {
+                x: Number(this.lookTarget.x.toFixed(4)),
+                y: Number(this.lookTarget.y.toFixed(4)),
+                z: Number(this.lookTarget.z.toFixed(4)),
+              },
+              fov: this.camera.fov,
+              aspect: Number(this.camera.aspect.toFixed(4)),
+            },
+            activeGroup: this.activeGroup,
+            openTable: this.openTable,
+            isBreakShot: this.isBreakShot,
+            guidelineEnabled: this.guidelineEnabled,
             trajectoryAssist: this.trajectoryAssist,
+            bankShotEnabled: this.bankShotEnabled,
+            selectedBallId: this.selectedBallId,
             power: this.power,
             spin: { ...this.spin },
             fineAim: this.fineAim,
@@ -498,20 +559,20 @@ export class PoolScene3D {
     this.hemiLight = new THREE.HemisphereLight(env.hemiSky, env.hemiGround, env.hemiIntensity);
     this.scene.add(this.hemiLight);
 
-    // Primary overhead table key light (single shadow caster with tight frustum)
+    // Primary overhead table key light (single shadow caster with tight frustum for crisp ball contact shadows)
     this.keyLight = new THREE.DirectionalLight(env.keyColor, env.keyIntensity);
-    this.keyLight.position.set(0.28, 3.6, 0.42);
+    this.keyLight.position.set(0.24, 3.4, 0.36);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 0.8;
-    this.keyLight.shadow.camera.far = 7.0;
-    this.keyLight.shadow.camera.left = -1.85;
-    this.keyLight.shadow.camera.right = 1.85;
-    this.keyLight.shadow.camera.top = 1.3;
-    this.keyLight.shadow.camera.bottom = -1.3;
-    this.keyLight.shadow.bias = -0.0004;
-    this.keyLight.shadow.normalBias = 0.018;
+    this.keyLight.shadow.camera.far = 6.2;
+    this.keyLight.shadow.camera.left = -1.6;
+    this.keyLight.shadow.camera.right = 1.6;
+    this.keyLight.shadow.camera.top = 1.05;
+    this.keyLight.shadow.camera.bottom = -1.05;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.014;
     this.scene.add(this.keyLight);
 
     // 3 warm downward club lights seated directly beneath the overhead pendant shades (non-shadow!)
@@ -768,9 +829,9 @@ export class PoolScene3D {
 
     this.trimMat = new THREE.MeshStandardMaterial({
       color: this.tableSkin.trimColor,
-      roughness: 0.24,
-      metalness: 0.88,
-      envMapIntensity: 0.92,
+      roughness: 0.20,
+      metalness: 0.94,
+      envMapIntensity: 1.08,
     });
 
     const pocketLinerMat = new THREE.MeshStandardMaterial({
@@ -837,35 +898,42 @@ export class PoolScene3D {
       outerWall.position.set(p.x, TABLE_SURFACE_Y + RAIL_HEIGHT * 0.5 + 0.006, p.z);
       table.add(outerWall);
 
-      // Sleek antique-brass pocket casting rim hugging only the outer back rail lip
+      // Single sleek gleaming gold metallic pocket casting rim hugging outer rail lip cleanly
       const casting = new THREE.Mesh(
         new THREE.TorusGeometry(
-          p.isCorner ? 0.076 : 0.070,
-          0.011,
-          10,
-          24,
-          p.isCorner ? Math.PI * 1.08 : Math.PI,
+          p.isCorner ? 0.082 : 0.072,
+          p.isCorner ? 0.017 : 0.014,
+          14,
+          28,
+          p.isCorner ? Math.PI * 1.48 : Math.PI * 1.06,
         ),
         this.trimMat,
       );
       casting.rotation.x = Math.PI / 2;
       let rotZ = 0;
-      if (p.id === 0) rotZ = Math.PI * 0.21;
-      else if (p.id === 1) rotZ = Math.PI;
-      else if (p.id === 2) rotZ = -Math.PI * 0.29;
-      else if (p.id === 3) rotZ = Math.PI * 0.71;
-      else if (p.id === 4) rotZ = 0;
-      else if (p.id === 5) rotZ = -Math.PI * 0.79;
+      if (p.id === 0) rotZ = Math.PI * 0.02;        // TL corner wraps outer top-left cleanly
+      else if (p.id === 1) rotZ = Math.PI * 0.97;   // Top side pocket
+      else if (p.id === 2) rotZ = -Math.PI * 0.50;  // TR corner wraps outer top-right cleanly
+      else if (p.id === 3) rotZ = Math.PI * 0.50;   // BL corner wraps outer bottom-left cleanly
+      else if (p.id === 4) rotZ = -Math.PI * 0.03;  // Bottom side pocket
+      else if (p.id === 5) rotZ = -Math.PI * 0.98;  // BR corner wraps outer bottom-right cleanly
       casting.rotation.z = rotZ;
-      casting.position.set(p.x, TABLE_SURFACE_Y + RAIL_HEIGHT + 0.015, p.z);
+      casting.position.set(p.x, TABLE_SURFACE_Y + RAIL_HEIGHT + 0.016, p.z);
       table.add(casting);
     });
 
-    // 3. Six rubber K-66 cushions + polished hardwood rails
-    const cushionThickness = 0.032;
+    // 3. Six rubber K-66 cushions + angled pocket jaw facings + polished hardwood rails
+    const cushionThickness = CUSHION_THICKNESS;
     const railTopY = TABLE_SURFACE_Y + RAIL_HEIGHT * 0.5;
     const longSegLen = HALF_LENGTH - CORNER_MOUTH_GAP - SIDE_MOUTH_GAP;
     const endSegLen = TABLE_WIDTH - CORNER_MOUTH_GAP * 2;
+    const jawMat = new THREE.MeshStandardMaterial({
+      color: '#1b1d1d',
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const jawGeoLong = new THREE.BoxGeometry(0.014, RAIL_HEIGHT * 0.96, cushionThickness * 1.12);
+    const jawGeoEnd = new THREE.BoxGeometry(cushionThickness * 1.12, RAIL_HEIGHT * 0.96, 0.014);
 
     const addLongRail = (xCenter: number, sideSign: number) => {
       // Inner rubber cushion
@@ -877,6 +945,18 @@ export class PoolScene3D {
       cush.castShadow = true;
       cush.receiveShadow = true;
       table.add(cush);
+
+      // Angled rubber pocket jaw facings flanking pocket mouth ends
+      [-1, 1].forEach((endDir) => {
+        const jaw = new THREE.Mesh(jawGeoLong, jawMat);
+        jaw.position.set(
+          xCenter + endDir * (longSegLen * 0.5 + 0.003),
+          railTopY,
+          sideSign * (HALF_WIDTH + cushionThickness * 0.52),
+        );
+        jaw.rotation.y = endDir * sideSign * 0.34;
+        table.add(jaw);
+      });
 
       // Hardwood rail cap
       const cap = new THREE.Mesh(
@@ -910,6 +990,17 @@ export class PoolScene3D {
       cush.receiveShadow = true;
       table.add(cush);
 
+      [-1, 1].forEach((endDir) => {
+        const jaw = new THREE.Mesh(jawGeoEnd, jawMat);
+        jaw.position.set(
+          sideSign * (HALF_LENGTH + cushionThickness * 0.52),
+          railTopY,
+          endDir * (endSegLen * 0.5 + 0.003),
+        );
+        jaw.rotation.y = -endDir * sideSign * 0.34;
+        table.add(jaw);
+      });
+
       const cap = new THREE.Mesh(
         new THREE.BoxGeometry(RAIL_WIDTH, RAIL_HEIGHT + 0.022, endSegLen + 0.03),
         this.railWoodMat,
@@ -926,16 +1017,11 @@ export class PoolScene3D {
     addEndRail(-1);
     addEndRail(1);
 
-    // 4. Sleek rounded mitered hardwood corner housings flush with rails & brass pocket castings
-    const cornerRadius = 0.062;
-    const cornerBodyGeo = new THREE.CylinderGeometry(cornerRadius, cornerRadius, RAIL_HEIGHT + 0.022, 16);
-    const darkLeatherMat = new THREE.MeshStandardMaterial({
-      color: '#1b1411',
-      roughness: 0.7,
-      metalness: 0.06,
-    });
-    const outerCornerX = HALF_LENGTH + cushionThickness + RAIL_WIDTH * 0.56;
-    const outerCornerZ = HALF_WIDTH + cushionThickness + RAIL_WIDTH * 0.56;
+    // 4. Clean rounded corner housings seated strictly UNDER the gold pocket casting arcs (zero double-ring overlap)
+    const cornerRadius = 0.056;
+    const cornerBodyGeo = new THREE.CylinderGeometry(cornerRadius, cornerRadius, RAIL_HEIGHT + 0.008, 18);
+    const outerCornerX = HALF_LENGTH + cushionThickness + RAIL_WIDTH * 0.28;
+    const outerCornerZ = HALF_WIDTH + cushionThickness + RAIL_WIDTH * 0.28;
     [
       [-1, -1],
       [1, -1],
@@ -945,24 +1031,12 @@ export class PoolScene3D {
       const capCorner = new THREE.Mesh(cornerBodyGeo, this.railWoodMat);
       capCorner.position.set(
         sx * outerCornerX,
-        TABLE_SURFACE_Y + RAIL_HEIGHT * 0.5 + 0.008,
+        TABLE_SURFACE_Y + RAIL_HEIGHT * 0.5,
         sz * outerCornerZ,
       );
       capCorner.castShadow = true;
       capCorner.receiveShadow = true;
       table.add(capCorner);
-
-      // Subtle low-profile dark leather outer trim ring matching rail height
-      const trimRing = new THREE.Mesh(
-        new THREE.CylinderGeometry(cornerRadius * 0.86, cornerRadius * 0.86, 0.006, 16),
-        darkLeatherMat,
-      );
-      trimRing.position.set(
-        sx * outerCornerX,
-        TABLE_SURFACE_Y + RAIL_HEIGHT + 0.019,
-        sz * outerCornerZ,
-      );
-      table.add(trimRing);
     });
 
     // 5. Inlaid brass diamond sights (InstancedMesh: 18 tournament markers!)
@@ -1107,9 +1181,9 @@ export class PoolScene3D {
         roughnessMap: this.sharedBallRoughness,
         roughness: 1.0,
         metalness: 0.02,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.06,
-        envMapIntensity: 0.58,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.095,
+        envMapIntensity: 0.44,
       });
 
       const mesh = new THREE.Mesh(sphereGeo, mat);
@@ -1226,68 +1300,119 @@ export class PoolScene3D {
     this.scene.add(this.cueGroup);
   }
 
-  /** Build full-length primary aiming line, distinct dashed target & bank-rebound trajectories, and subtle endpoint dot */
+  /** Build crisp anti-aliased aiming ribbons, contact pip, and red illegal-target prohibition marker */
   private buildAimingGuides(): void {
     this.aimGroup = new THREE.Group();
 
-    const aimGeo = new THREE.BufferGeometry();
-    aimGeo.setAttribute('position', new THREE.BufferAttribute(this.aimLinePositions, 3));
-    this.aimLine = new THREE.Line(
-      aimGeo,
-      new THREE.LineBasicMaterial({
-        color: '#f7f3eb',
-        transparent: true,
-        opacity: 0.68,
-        depthWrite: false,
-      }),
-    );
-    this.aimLine.renderOrder = 4;
-    this.aimGroup.add(this.aimLine);
+    // Unit horizontal strip geometry lying in XZ plane along +X from 0 to 1
+    const unitRibbonGeo = new THREE.PlaneGeometry(1, 1);
+    unitRibbonGeo.rotateX(-Math.PI / 2);
+    unitRibbonGeo.translate(0.5, 0, 0);
 
-    const objGeo = new THREE.BufferGeometry();
-    objGeo.setAttribute('position', new THREE.BufferAttribute(this.objLinePositions, 3));
-    this.objLineMat = new THREE.LineDashedMaterial({
-      color: '#e8cb84',
+    // Primary cue-ball aiming line: crisp thin semi-transparent white ribbon (DPI-consistent)
+    this.aimRibbonMat = new THREE.MeshBasicMaterial({
+      color: '#f8f5ee',
       transparent: true,
-      opacity: 0.72,
-      dashSize: 0.036,
-      gapSize: 0.022,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.objLine = new THREE.Line(objGeo, this.objLineMat);
-    this.objLine.renderOrder = 4;
-    this.aimGroup.add(this.objLine);
+    this.aimRibbon = new THREE.Mesh(unitRibbonGeo, this.aimRibbonMat);
+    this.aimRibbon.renderOrder = 4;
+    this.aimGroup.add(this.aimRibbon);
 
-    const defGeo = new THREE.BufferGeometry();
-    defGeo.setAttribute('position', new THREE.BufferAttribute(this.deflectLinePositions, 3));
-    this.deflectLineMat = new THREE.LineDashedMaterial({
-      color: '#a8d6f0',
+    // Secondary target-ball trajectory: distinct dashed golden/emerald ribbon
+    this.objDashTex = createDashedRibbonTexture();
+    this.objRibbonMat = new THREE.MeshBasicMaterial({
+      color: '#eccb78',
+      map: this.objDashTex,
       transparent: true,
-      opacity: 0.56,
-      dashSize: 0.028,
-      gapSize: 0.024,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.deflectLine = new THREE.Line(defGeo, this.deflectLineMat);
-    this.deflectLine.renderOrder = 4;
-    this.aimGroup.add(this.deflectLine);
+    this.objRibbon = new THREE.Mesh(unitRibbonGeo, this.objRibbonMat);
+    this.objRibbon.renderOrder = 4;
+    this.aimGroup.add(this.objRibbon);
 
-    // Subtle crisp endpoint marker (tiny dot-ring, never oversized) tinted to collision type
+    // Cue deflection / bank-shot rebound trajectory: distinct subtle dashed ice-blue ribbon
+    this.deflectDashTex = createDashedRibbonTexture();
+    this.deflectRibbonMat = new THREE.MeshBasicMaterial({
+      color: '#92cef0',
+      map: this.deflectDashTex,
+      transparent: true,
+      opacity: 0.68,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.deflectRibbon = new THREE.Mesh(unitRibbonGeo, this.deflectRibbonMat);
+    this.deflectRibbon.renderOrder = 4;
+    this.aimGroup.add(this.deflectRibbon);
+
+    // Crisp target-contact point pip + outer thin white alignment ring (matches reference contact reticle)
     this.ghostRingMat = new THREE.MeshBasicMaterial({
-      color: '#f7f3eb',
+      color: '#ef4444',
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.92,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.ghostRing = new THREE.Mesh(
-      new THREE.RingGeometry(BALL_RADIUS * 0.16, BALL_RADIUS * 0.30, 24),
+      new THREE.CircleGeometry(BALL_RADIUS * 0.24, 20),
       this.ghostRingMat,
     );
     this.ghostRing.rotation.x = -Math.PI / 2;
-    this.ghostRing.position.y = TABLE_SURFACE_Y + 0.0055;
-    this.ghostRing.renderOrder = 5;
+    this.ghostRing.position.y = TABLE_SURFACE_Y + 0.0058;
+    this.ghostRing.renderOrder = 6;
     this.aimGroup.add(this.ghostRing);
+
+    this.ghostOuterRingMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.ghostOuterRing = new THREE.Mesh(
+      new THREE.RingGeometry(BALL_RADIUS * 0.88, BALL_RADIUS * 1.04, 32),
+      this.ghostOuterRingMat,
+    );
+    this.ghostOuterRing.rotation.x = -Math.PI / 2;
+    this.ghostOuterRing.position.y = TABLE_SURFACE_Y + 0.0056;
+    this.ghostOuterRing.renderOrder = 5;
+    this.aimGroup.add(this.ghostOuterRing);
+
+    // Subtle selection halo ring under tapped target ball (emerald/gold for legal, crimson for illegal/blocked)
+    this.selectedBallRingMat = new THREE.MeshBasicMaterial({
+      color: '#ecd095',
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.selectedBallRing = new THREE.Mesh(
+      new THREE.RingGeometry(BALL_RADIUS * 1.16, BALL_RADIUS * 1.54, 36),
+      this.selectedBallRingMat,
+    );
+    this.selectedBallRing.rotation.x = -Math.PI / 2;
+    this.selectedBallRing.position.y = TABLE_SURFACE_Y + 0.0046;
+    this.selectedBallRing.renderOrder = 3;
+    this.selectedBallRing.visible = false;
+    this.scene.add(this.selectedBallRing);
+
+    // Small crisp red prohibition marker attached strictly to illegal predicted first-contact balls
+    this.illegalMarkerTex = createProhibitionMarkerTexture();
+    const illegalMat = new THREE.SpriteMaterial({
+      map: this.illegalMarkerTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.illegalMarker = new THREE.Sprite(illegalMat);
+    this.illegalMarker.scale.set(BALL_RADIUS * 1.48, BALL_RADIUS * 1.48, 1);
+    this.illegalMarker.renderOrder = 8;
+    this.illegalMarker.visible = false;
+    this.aimGroup.add(this.illegalMarker);
 
     this.scene.add(this.aimGroup);
 
@@ -1382,7 +1507,15 @@ export class PoolScene3D {
   public syncMatchState(
     balls: BallState[],
     phase: MatchPhase,
-    options: { isAITurn: boolean; ballInHand: boolean; kitchenOnly: boolean; gameplayPhase?: string },
+    options: {
+      isAITurn: boolean;
+      ballInHand: boolean;
+      kitchenOnly: boolean;
+      gameplayPhase?: string;
+      activeGroup?: BallGroup | null;
+      openTable?: boolean;
+      isBreakShot?: boolean;
+    },
   ): void {
     if (!this.isSimulatingShot) {
       this.ballsState = balls.map((b) => ({ ...b }));
@@ -1393,6 +1526,9 @@ export class PoolScene3D {
     }
     this.phase = phase;
     if (options.gameplayPhase) this.gameplayPhase = options.gameplayPhase;
+    if (options.activeGroup !== undefined) this.activeGroup = options.activeGroup;
+    if (options.openTable !== undefined) this.openTable = options.openTable;
+    if (options.isBreakShot !== undefined) this.isBreakShot = options.isBreakShot;
     this.isAITurn = options.isAITurn;
     const enteringPlacement = options.ballInHand && !this.ballInHand;
     const exitingPlacement = !options.ballInHand && this.ballInHand;
@@ -1440,8 +1576,8 @@ export class PoolScene3D {
     const isPortrait = aspect < 1.05;
     this.lastAspectPortrait = isPortrait;
     this.userOrbitActive = false;
-    this.camYaw = this.aimAngle + Math.PI;
-    this.camPitch = isPortrait ? 0.72 : 0.68;
+    this.camYaw = isPortrait ? Math.PI : Math.PI * 0.5;
+    this.camPitch = isPortrait ? 1.14 : 1.06;
     this.camZoom = 1.0;
     this.topZoom = 1.0;
   }
@@ -1451,10 +1587,10 @@ export class PoolScene3D {
     this.cameraDirtySnap = true;
   }
 
-  public setSafeAreaInsets(topPx: number, bottomPx: number, sidePx = 20): void {
-    this.safeTopPx = Math.max(48, topPx);
-    this.safeBottomPx = Math.max(64, bottomPx);
-    this.safeSidePx = Math.max(16, sidePx);
+  public setSafeAreaInsets(topPx: number, bottomPx: number, sidePx = 16): void {
+    this.safeTopPx = Math.max(44, topPx);
+    this.safeBottomPx = Math.max(58, bottomPx);
+    this.safeSidePx = Math.max(12, sidePx);
   }
 
   public setTouchInteractionMode(mode: 'aim' | 'orbit'): void {
@@ -1480,8 +1616,35 @@ export class PoolScene3D {
     this.aimAngle = normalizeAngle(angle);
   }
 
+  public nudgeAimAngle(deltaRad: number): void {
+    if (!this.isAimingAllowed()) return;
+    const sens = (this.fineAim ? 0.35 : 1.0) * Math.max(0.4, Math.min(1.8, this.aimSensitivity));
+    this.aimAngle = normalizeAngle(this.aimAngle + deltaRad * sens);
+    this.callbacks.onAimChange(this.aimAngle);
+  }
+
+  public setGuidelineEnabled(enabled: boolean): void {
+    this.guidelineEnabled = enabled;
+  }
+
   public setTrajectoryAssist(enabled: boolean): void {
     this.trajectoryAssist = enabled;
+  }
+
+  public setBankShotEnabled(enabled: boolean): void {
+    this.bankShotEnabled = enabled;
+  }
+
+  public setSelectedBallId(id: number | null): void {
+    this.selectedBallId = id;
+    if (id !== null) {
+      const target = this.ballsState.find((b) => b.id === id && !b.pocketed);
+      const cue = this.ballsState.find((b) => b.id === 0 && !b.pocketed);
+      if (target && cue && this.isAimingAllowed()) {
+        this.aimAngle = normalizeAngle(Math.atan2(target.z - cue.z, target.x - cue.x));
+        this.callbacks.onAimChange(this.aimAngle);
+      }
+    }
   }
 
   public setPower(power: number): void {
@@ -1494,9 +1657,10 @@ export class PoolScene3D {
 
   public setCameraMode(mode: CameraMode): void {
     if (this.cameraMode === mode) return;
+    // Cancel any active pointer gesture cleanly WITHOUT altering aimAngle, ball positions, power, spin, or match state.
+    this.resetPointerState();
     this.cameraMode = mode;
     this.userOrbitActive = false;
-    this.cameraDirtySnap = true;
     this.callbacks.onCameraModeSync?.(mode);
   }
 
@@ -1632,15 +1796,15 @@ export class PoolScene3D {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.shadowMap.enabled = true;
       this.keyLight.shadow.mapSize.set(2048, 2048);
-      // Ultra-subtle HDR lamp glint only (threshold > 1.0 so balls/cue never glow white)
+      // Ultra-subtle HDR lamp glint only (threshold > 1.15 so balls/cue/lines never glow white)
       this.useBloom = Boolean(this.composer && this.bloomPass);
       if (this.bloomPass) {
-        this.bloomPass.strength = 0.05;
-        this.bloomPass.threshold = 1.08;
-        this.bloomPass.radius = 0.16;
+        this.bloomPass.strength = 0.04;
+        this.bloomPass.threshold = 1.15;
+        this.bloomPass.radius = 0.14;
       }
       this.pendantLights.forEach((l) => { l.intensity = 0.55; });
-      this.sconceLights.forEach((l) => { l.intensity = 0.34; });
+      this.sconceLights.forEach((l) => { l.intensity = 0.30; });
     }
     this.keyLight.castShadow = this.renderer.shadowMap.enabled;
     this.keyLight.shadow.map?.dispose();
@@ -1729,11 +1893,14 @@ export class PoolScene3D {
     this.isDraggingAim = false;
     this.isOrbitingCam = false;
     this.isDraggingCueBall = false;
+    this.lastTopdownAngle = null;
+    this.lastPointerEventTime = 0;
   }
 
   private getPointerTablePoint(clientX: number, clientY: number): THREE.Vector3 | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
+    this.camera.updateMatrixWorld();
     _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     _raycaster.setFromCamera(_ndc, this.camera);
@@ -1745,20 +1912,109 @@ export class PoolScene3D {
     return hit;
   }
 
+  /** Accurate screen-to-world raycast picking against non-pocketed object balls (nearest-hit sorted) */
+  private pickObjectBallAt(clientX: number, clientY: number): number | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.camera.updateMatrixWorld();
+    _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    _raycaster.setFromCamera(_ndc, this.camera);
+
+    const activeMeshes: THREE.Object3D[] = [];
+    for (let id = 1; id <= 15; id++) {
+      const b = this.ballsState.find((s) => s.id === id);
+      const mesh = this.ballMeshes[id];
+      if (b && !b.pocketed && mesh && mesh.visible) {
+        activeMeshes.push(mesh);
+      }
+    }
+    if (activeMeshes.length === 0) return null;
+
+    const hits = _raycaster.intersectObjects(activeMeshes, false);
+    if (hits.length > 0) {
+      const nearestMesh = hits[0].object;
+      const hitId = this.ballMeshes.indexOf(nearestMesh as THREE.Mesh);
+      if (hitId >= 1 && hitId <= 15) return hitId;
+    }
+
+    // Small forgiving touch radius (1.42x ball radius) so fingertips reliably pick clustered balls on mobile
+    let bestId: number | null = null;
+    let bestRayDist = Infinity;
+    for (let id = 1; id <= 15; id++) {
+      const b = this.ballsState.find((s) => s.id === id);
+      if (!b || b.pocketed) continue;
+      _vec3A.set(b.x, TABLE_SURFACE_Y + BALL_RADIUS, b.z);
+      const perpDist = _raycaster.ray.distanceToPoint(_vec3A);
+      if (perpDist <= BALL_RADIUS * 1.48) {
+        const camDist = _raycaster.ray.origin.distanceTo(_vec3A);
+        if (camDist < bestRayDist) {
+          bestRayDist = camDist;
+          bestId = id;
+        }
+      }
+    }
+    return bestId;
+  }
+
+  private selectObjectBall(ballId: number): void {
+    const cue = this.ballsState.find((b) => b.id === 0 && !b.pocketed);
+    const target = this.ballsState.find((b) => b.id === ballId && !b.pocketed);
+    if (!cue || !target || !this.isAimingAllowed()) return;
+    this.selectedBallId = ballId;
+    this.aimAngle = normalizeAngle(Math.atan2(target.z - cue.z, target.x - cue.x));
+    this.callbacks.onAimChange(this.aimAngle);
+    this.callbacks.onTargetBallSelect?.(ballId);
+  }
+
   private isPlacementActive(): boolean {
     return this.ballInHand && !this.isAITurn && !this.isSimulatingShot && this.cueStrikeAnim === 0;
   }
 
+  private isAimingAllowed(): boolean {
+    return (
+      this.mode === 'playing' &&
+      this.phase === 'aiming' &&
+      !this.isAITurn &&
+      !this.isSimulatingShot &&
+      !this.isPlacementActive() &&
+      this.cueStrikeAnim === 0
+    );
+  }
+
+  private isTopdownCameraSettled(): boolean {
+    return (
+      this.camera.position.y > TABLE_SURFACE_Y + 1.4 &&
+      Math.hypot(
+        this.camera.position.x - this.lookTarget.x,
+        this.camera.position.z - this.lookTarget.z,
+      ) < 0.25
+    );
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (this.mode !== 'playing' || this.isSimulatingShot || this.cueStrikeAnim > 0) return;
-    if (this.activePointerId !== null && this.activePointerId !== e.pointerId) return;
+    if (this.activePointerId !== null && this.activePointerId !== e.pointerId) {
+      const now = performance.now();
+      const stale =
+        !this.pointerCaptured || now - this.lastPointerEventTime > 1500;
+      const isSecondaryTouch = e.pointerType === 'touch' && !e.isPrimary;
+      if (!stale || isSecondaryTouch) return;
+      // Recover cleanly if a previous pointerup/pointercancel was dropped (e.g. WebView/iframe edge)
+      this.resetPointerState();
+    }
     poolAudio.unlock();
 
     this.activePointerId = e.pointerId;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.pointerDownX = e.clientX;
+    this.pointerDownY = e.clientY;
+    this.pointerDownTime = performance.now();
+    this.pointerDownBallId = this.isAimingAllowed() ? this.pickObjectBallAt(e.clientX, e.clientY) : null;
+    this.lastPointerEventTime = this.pointerDownTime;
 
-    // Acquire pointer capture so dragging outside canvas or fast mobile swipes never lose/lock ownership
+    // Acquire pointer capture so dragging outside canvas or fast mobile swipes never lose ownership
     try {
       this.renderer.domElement.setPointerCapture?.(e.pointerId);
       this.pointerCaptured = Boolean(this.renderer.domElement.hasPointerCapture?.(e.pointerId));
@@ -1766,16 +2022,24 @@ export class PoolScene3D {
       this.pointerCaptured = false;
     }
 
-    // Explicit camera orbit controls (right mouse button, Shift key, or Orbit touch toggle)
-    if (e.button === 2 || e.shiftKey || this.touchMode === 'orbit' || this.isAITurn) {
-      if (this.cameraMode !== 'topdown') {
-        if (!this.userOrbitActive) {
-          this.camYaw = normalizeAngle(this.aimAngle + Math.PI);
-          this.camPitch = 0.68;
-          this.userOrbitActive = true;
-        }
-        this.isOrbitingCam = true;
+    // Explicit camera orbit controls in 3D modes (right mouse button, Shift key, or Orbit touch toggle).
+    // In Overhead (topdown) mode the orbit toggle is hidden, so primary left/touch always aims instead of locking!
+    if (
+      this.cameraMode !== 'topdown' &&
+      (e.button === 2 || e.shiftKey || this.touchMode === 'orbit' || this.isAITurn)
+    ) {
+      if (!this.userOrbitActive) {
+        const isPortrait = this.camera.aspect < 1.05;
+        this.camYaw = isPortrait ? Math.PI : Math.PI * 0.5;
+        this.camPitch = isPortrait ? 1.08 : 0.96;
+        this.userOrbitActive = true;
       }
+      this.isOrbitingCam = true;
+      return;
+    }
+
+    if (this.cameraMode === 'topdown' && (e.button === 2 || this.isAITurn)) {
+      this.resetPointerState(e.pointerId);
       return;
     }
 
@@ -1787,6 +2051,11 @@ export class PoolScene3D {
       return;
     }
 
+    if (!this.isAimingAllowed()) {
+      this.resetPointerState(e.pointerId);
+      return;
+    }
+
     const cue = this.ballsState.find((b) => b.id === 0);
     if (!cue || cue.pocketed) {
       this.resetPointerState(e.pointerId);
@@ -1794,17 +2063,15 @@ export class PoolScene3D {
     }
 
     if (this.cameraMode === 'topdown') {
-      // Exact table-plane raycast aiming in overhead Top-Down mode
+      // Incremental table-plane raycast aiming in settled overhead Top-Down mode
       const pt = this.getPointerTablePoint(e.clientX, e.clientY);
       this.isDraggingAim = true;
-      if (pt) {
+      if (pt && this.isTopdownCameraSettled()) {
         const distFromCue = Math.hypot(pt.x - cue.x, pt.z - cue.z);
-        this.dragStartPointerAngle =
-          distFromCue > 0.015 ? Math.atan2(pt.z - cue.z, pt.x - cue.x) : this.aimAngle;
-        this.dragStartAimAngle = this.aimAngle;
+        this.lastTopdownAngle =
+          distFromCue > 0.12 ? Math.atan2(pt.z - cue.z, pt.x - cue.x) : null;
       } else {
-        this.dragStartPointerAngle = this.aimAngle;
-        this.dragStartAimAngle = this.aimAngle;
+        this.lastTopdownAngle = null;
       }
     } else {
       // Responsive continuous 360° screen-space aiming in close-up immersive player view
@@ -1851,10 +2118,22 @@ export class PoolScene3D {
     if (this.mode !== 'playing') return;
     if (this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
 
+    // Release stuck mouse drag if pointerup was missed outside the viewport/iframe
+    if (
+      this.activePointerId !== null &&
+      e.pointerType === 'mouse' &&
+      e.buttons === 0 &&
+      (this.isDraggingAim || this.isOrbitingCam || this.isDraggingCueBall)
+    ) {
+      this.resetPointerState(e.pointerId);
+      return;
+    }
+
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.lastPointerEventTime = performance.now();
 
     if (this.isDraggingCueBall && this.isPlacementActive()) {
       const pt = this.getPointerTablePoint(e.clientX, e.clientY);
@@ -1869,21 +2148,38 @@ export class PoolScene3D {
       return;
     }
 
-    if (this.isDraggingAim && !this.isAITurn && !this.isSimulatingShot && !this.isPlacementActive()) {
+    if (this.isDraggingAim && this.isAimingAllowed()) {
       const cue = this.ballsState.find((b) => b.id === 0);
       if (!cue || cue.pocketed) return;
-      const sens = (this.fineAim ? 0.24 : 1.0) * Math.max(0.4, Math.min(1.8, this.aimSensitivity));
+      const modeSens = this.cameraMode === 'precision' ? 0.62 : 1.0;
+      const sens = (this.fineAim ? 0.24 : 1.0) * modeSens * Math.max(0.4, Math.min(1.8, this.aimSensitivity));
 
       if (this.cameraMode === 'topdown') {
         const pt = this.getPointerTablePoint(e.clientX, e.clientY);
-        if (pt) {
+        if (pt && this.isTopdownCameraSettled()) {
           const distFromCue = Math.hypot(pt.x - cue.x, pt.z - cue.z);
-          if (distFromCue > 0.015) {
+          if (distFromCue > 0.12) {
             const curPointerAngle = Math.atan2(pt.z - cue.z, pt.x - cue.x);
-            const rawDelta = normalizeAngleDelta(curPointerAngle - this.dragStartPointerAngle);
-            this.aimAngle = normalizeAngle(this.dragStartAimAngle + rawDelta * sens);
+            if (this.lastTopdownAngle !== null) {
+              const rawDelta = normalizeAngleDelta(curPointerAngle - this.lastTopdownAngle);
+              this.aimAngle = normalizeAngle(this.aimAngle + rawDelta * sens);
+              this.callbacks.onAimChange(this.aimAngle);
+            }
+            this.lastTopdownAngle = curPointerAngle;
+          } else {
+            this.lastTopdownAngle = null;
+            this.aimAngle = normalizeAngle(
+              this.aimAngle + dx * 0.0048 * sens - dy * 0.0012 * sens,
+            );
             this.callbacks.onAimChange(this.aimAngle);
           }
+        } else {
+          // Camera still transitioning into overhead view: fall back smoothly to screen-space drag
+          this.lastTopdownAngle = null;
+          this.aimAngle = normalizeAngle(
+            this.aimAngle + dx * 0.0048 * sens - dy * 0.0012 * sens,
+          );
+          this.callbacks.onAimChange(this.aimAngle);
         }
       } else {
         // Responsive 360° free aiming with horizontal primary control + gentle vertical micro-adjustment
@@ -1898,11 +2194,20 @@ export class PoolScene3D {
 
   private handlePointerUp(e?: PointerEvent): void {
     if (e && this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+    if (e && this.isDraggingAim && this.isAimingAllowed() && this.pointerDownBallId !== null) {
+      const moved = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+      const elapsed = performance.now() - this.pointerDownTime;
+      if (moved < 9 && elapsed < 380) {
+        this.selectObjectBall(this.pointerDownBallId);
+      }
+    }
+    this.pointerDownBallId = null;
     this.resetPointerState(e?.pointerId);
   }
 
   private handlePointerCancel(e?: PointerEvent): void {
     if (e && this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
+    this.pointerDownBallId = null;
     this.resetPointerState(e?.pointerId);
   }
 
@@ -1930,7 +2235,7 @@ export class PoolScene3D {
     const height = Math.max(240, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = width / height;
     const isPortrait = this.camera.aspect < 1.05;
-    this.camera.fov = isPortrait ? 54 : 40;
+    this.camera.fov = isPortrait ? 52 : 40;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.composer?.setSize(width, height);
@@ -1990,13 +2295,7 @@ export class PoolScene3D {
 
   private update(dt: number): void {
     // Keyboard continuous fine-aiming during player turn (NEVER moves camera!)
-    if (
-      this.mode === 'playing' &&
-      !this.isAITurn &&
-      !this.isSimulatingShot &&
-      !this.isPlacementActive() &&
-      this.cueStrikeAnim === 0
-    ) {
+    if (this.isAimingAllowed()) {
       const fineMul =
         this.fineAim || this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')
           ? 0.25
@@ -2122,10 +2421,11 @@ export class PoolScene3D {
     const cueBall = this.ballsState.find((b) => b.id === 0);
     const inPlaying = this.mode === 'playing' && !this.isSimulatingShot && cueBall && !cueBall.pocketed;
 
-    // 1. CUE_BALL_PLACEMENT state: HIDE cue stick & ALL aiming lines; show ONLY placement halo & kitchen zone
+    // 1. CUE_BALL_PLACEMENT state: HIDE cue stick, selection ring & ALL aiming lines; show ONLY placement halo & kitchen zone
     if (inPlaying && this.isPlacementActive()) {
       this.cueGroup.visible = false;
       this.aimGroup.visible = false;
+      this.selectedBallRing.visible = false;
       this.handHalo.visible = true;
       this.handHalo.position.set(cueBall.x, TABLE_SURFACE_Y + 0.005, cueBall.z);
       const pulse = 1.0 + Math.sin(performance.now() * 0.006) * 0.08;
@@ -2145,6 +2445,7 @@ export class PoolScene3D {
     if (!showCue || !cueBall) {
       this.cueGroup.visible = false;
       this.aimGroup.visible = false;
+      this.selectedBallRing.visible = false;
       return;
     }
 
@@ -2165,6 +2466,7 @@ export class PoolScene3D {
     // 3. Aiming prediction lines (hidden when AI is thinking or cue is mid-strike)
     if (this.isAITurn || this.phase === 'shooting') {
       this.aimGroup.visible = false;
+      this.selectedBallRing.visible = false;
       this.lastAimGuide = null;
       return;
     }
@@ -2172,103 +2474,220 @@ export class PoolScene3D {
     const pred = predictShotGuide(this.ballsState, this.aimAngle, undefined, this.spin);
     if (!pred) {
       this.aimGroup.visible = false;
+      this.selectedBallRing.visible = false;
+      this.illegalMarker.visible = false;
       this.lastAimGuide = null;
       return;
     }
 
+    const isTargetLegal =
+      pred.targetBallId !== null
+        ? isLegalFirstContactBall(
+            pred.targetBallId,
+            this.ballsState,
+            this.activeGroup,
+            this.openTable,
+            this.isBreakShot,
+          )
+        : null;
+
     this.lastAimGuide = {
       distance: Number(pred.distance.toFixed(4)),
       targetBallId: pred.targetBallId,
+      isTargetLegal,
       hitX: Number(pred.hitX.toFixed(4)),
       hitZ: Number(pred.hitZ.toFixed(4)),
       hitCushion: pred.hitCushion,
       hitPocketIndex: pred.hitPocketIndex,
       targetPocketIndex: pred.targetPocketIndex,
+      reboundPocketIndex: pred.reboundPocketIndex,
     };
 
     this.aimGroup.visible = true;
-    const y = TABLE_SURFACE_Y + 0.0048;
+    const y = TABLE_SURFACE_Y + 0.0052;
     const guideScale = Math.max(0.35, Math.min(1.0, this.guidelineLength));
 
-    // Full-length physics-accurate primary aiming guideline:
-    // ALWAYS starts at cue ball center and runs dynamically to the first object-ball collision,
-    // pocket mouth, or playable cushion boundary — never arbitrarily shortened or piercing obstacles.
-    this.aimLinePositions[0] = pred.cueStartX;
-    this.aimLinePositions[1] = y;
-    this.aimLinePositions[2] = pred.cueStartZ;
-    this.aimLinePositions[3] = pred.hitX;
-    this.aimLinePositions[4] = y;
-    this.aimLinePositions[5] = pred.hitZ;
-    this.aimLine.geometry.attributes.position.needsUpdate = true;
+    const placeRibbon = (
+      mesh: THREE.Mesh,
+      startX: number,
+      startZ: number,
+      endX: number,
+      endZ: number,
+      width: number,
+      dashTex?: THREE.CanvasTexture,
+      dashLen = 0.068,
+    ) => {
+      const dx = endX - startX;
+      const dz = endZ - startZ;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.012) {
+        mesh.visible = false;
+        return;
+      }
+      mesh.visible = true;
+      mesh.position.set(startX, y, startZ);
+      mesh.rotation.set(0, -Math.atan2(dz, dx), 0);
+      mesh.scale.set(len, 1, width);
+      if (dashTex) {
+        dashTex.repeat.set(len / dashLen, 1);
+      }
+    };
 
-    // Subtle clearly visible endpoint marker at the exact collision/boundary/pocket point
-    this.ghostRing.position.set(pred.hitX, y + 0.001, pred.hitZ);
-    this.ghostRing.visible = true;
-    if (pred.hitPocketIndex !== null) {
-      this.ghostRingMat.color.set('#7be0a7');
-    } else if (pred.hitCushion) {
-      this.ghostRingMat.color.set('#a8d6f0');
+    // Highlight tapped target ball with subtle halo ring (stays strictly on non-pocketed target ball)
+    if (this.selectedBallId !== null) {
+      const selBall = this.ballsState.find((b) => b.id === this.selectedBallId && !b.pocketed);
+      if (selBall) {
+        const selLegal = isLegalFirstContactBall(
+          selBall.id,
+          this.ballsState,
+          this.activeGroup,
+          this.openTable,
+          this.isBreakShot,
+        );
+        const pulse = 1.0 + Math.sin(performance.now() * 0.0065) * 0.04;
+        this.selectedBallRing.visible = true;
+        this.selectedBallRing.position.set(selBall.x, TABLE_SURFACE_Y + 0.0046, selBall.z);
+        this.selectedBallRing.scale.set(pulse, pulse, 1);
+        this.selectedBallRingMat.color.set(selLegal ? '#ecd095' : '#ef4444');
+      } else {
+        this.selectedBallRing.visible = false;
+        this.selectedBallId = null;
+      }
     } else {
-      this.ghostRingMat.color.set('#f7f3eb');
+      this.selectedBallRing.visible = false;
     }
 
-    // When Trajectory Assistance is OFF, keep the full-length primary line + minimal endpoint dot only
-    if (!this.trajectoryAssist) {
-      this.objLine.visible = false;
-      this.deflectLine.visible = false;
-      return;
+    // 1. Primary cue-ball aiming guideline (controlled by Guideline toggle)
+    if (this.guidelineEnabled) {
+      this.aimRibbonMat.color.set('#ffffff');
+      this.aimRibbonMat.opacity = isTargetLegal === false ? 0.62 : 0.90;
+      placeRibbon(this.aimRibbon, pred.cueStartX, pred.cueStartZ, pred.hitX, pred.hitZ, 0.0046);
+    } else {
+      this.aimRibbon.visible = false;
     }
 
+    // 2. Crisp contact reticle (white ring + tiny colored center dot matching reference screenshot)
+    const showReticle = this.guidelineEnabled || this.trajectoryAssist;
+    this.ghostRing.visible = showReticle;
+    this.ghostOuterRing.visible = showReticle;
+    if (showReticle) {
+      this.ghostRing.position.set(pred.hitX, y + 0.0008, pred.hitZ);
+      this.ghostOuterRing.position.set(pred.hitX, y + 0.0006, pred.hitZ);
+      if (isTargetLegal === false) {
+        this.ghostRingMat.color.set('#ef4444');
+        this.ghostOuterRingMat.color.set('#fca5a5');
+      } else if (pred.hitPocketIndex !== null) {
+        this.ghostRingMat.color.set('#6fe0a4');
+        this.ghostOuterRingMat.color.set('#d1fae5');
+      } else if (pred.hitCushion) {
+        this.ghostRingMat.color.set('#92cef0');
+        this.ghostOuterRingMat.color.set('#e0f2fe');
+      } else {
+        this.ghostRingMat.color.set('#ef4444');
+        this.ghostOuterRingMat.color.set('#ffffff');
+      }
+    }
+
+    // 3. Red prohibition marker attached cleanly to the actual predicted first-contact illegal ball ONLY
+    if (pred.targetBallId !== null && isTargetLegal === false) {
+      const targetBall = this.ballsState.find((b) => b.id === pred.targetBallId);
+      if (targetBall && !targetBall.pocketed) {
+        this.illegalMarker.visible = true;
+        this.illegalMarker.position.set(
+          targetBall.x,
+          TABLE_SURFACE_Y + BALL_RADIUS,
+          targetBall.z,
+        );
+      } else {
+        this.illegalMarker.visible = false;
+      }
+    } else {
+      this.illegalMarker.visible = false;
+    }
+
+    // 4. Target-ball trajectory (Aim Assist toggle) & cushion rebound (Bank Shot toggle) — independent!
     if (pred.targetBallId !== null) {
-      // Distinct dashed target-ball trajectory from actual collision geometry
-      const rawObjLen = Math.hypot(
-        pred.targetEndX - pred.targetStartX,
-        pred.targetEndZ - pred.targetStartZ,
-      );
-      const clampedObjLen = Math.min(rawObjLen, Math.max(0.28, 1.65 * guideScale));
-      this.objLine.visible = clampedObjLen > 0.015;
-      this.objLineMat.color.set(pred.targetPocketIndex !== null ? '#7be0a7' : '#e8cb84');
-      this.objLinePositions[0] = pred.targetStartX;
-      this.objLinePositions[1] = y;
-      this.objLinePositions[2] = pred.targetStartZ;
-      this.objLinePositions[3] = pred.targetStartX + pred.targetDirX * clampedObjLen;
-      this.objLinePositions[4] = y;
-      this.objLinePositions[5] = pred.targetStartZ + pred.targetDirZ * clampedObjLen;
-      this.objLine.geometry.attributes.position.needsUpdate = true;
-      this.objLine.computeLineDistances();
+      if (this.trajectoryAssist) {
+        const rawObjLen = Math.hypot(
+          pred.targetEndX - pred.targetStartX,
+          pred.targetEndZ - pred.targetStartZ,
+        );
+        const maxObjLen =
+          pred.targetPocketIndex !== null
+            ? rawObjLen
+            : Math.min(rawObjLen, Math.max(0.45, 2.85 * guideScale));
+        const endObjX = pred.targetStartX + pred.targetDirX * maxObjLen;
+        const endObjZ = pred.targetStartZ + pred.targetDirZ * maxObjLen;
+        this.objRibbonMat.color.set(
+          isTargetLegal === false
+            ? '#ef7373'
+            : pred.targetPocketIndex !== null
+              ? '#e8fff3'
+              : '#f6f3ec',
+        );
+        this.objRibbonMat.opacity = isTargetLegal === false ? 0.48 : 0.88;
+        placeRibbon(
+          this.objRibbon,
+          pred.targetStartX,
+          pred.targetStartZ,
+          endObjX,
+          endObjZ,
+          0.0040,
+          this.objDashTex,
+          0.072,
+        );
 
-      // Subtle dashed cue-ball stun deflection path after impact
-      const rawDefLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
-      const clampedDefLen = Math.min(rawDefLen, Math.max(0.16, 0.52 * guideScale));
-      this.deflectLine.visible = clampedDefLen > 0.025;
-      this.deflectLineMat.color.set('#9cd6bd');
-      this.deflectLinePositions[0] = pred.hitX;
-      this.deflectLinePositions[1] = y;
-      this.deflectLinePositions[2] = pred.hitZ;
-      this.deflectLinePositions[3] = pred.hitX + pred.deflectDirX * clampedDefLen;
-      this.deflectLinePositions[4] = y;
-      this.deflectLinePositions[5] = pred.hitZ + pred.deflectDirZ * clampedDefLen;
-      this.deflectLine.geometry.attributes.position.needsUpdate = true;
-      this.deflectLine.computeLineDistances();
+        // Short stun deflection line for cue ball (suppressed on illegal shots for clarity)
+        if (isTargetLegal === false) {
+          this.deflectRibbon.visible = false;
+        } else {
+          const rawDefLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
+          const clampedDefLen = Math.min(rawDefLen, Math.max(0.14, 0.44 * guideScale));
+          this.deflectRibbonMat.color.set('#b8ead4');
+          this.deflectRibbonMat.opacity = 0.62;
+          placeRibbon(
+            this.deflectRibbon,
+            pred.hitX,
+            pred.hitZ,
+            pred.hitX + pred.deflectDirX * clampedDefLen,
+            pred.hitZ + pred.deflectDirZ * clampedDefLen,
+            0.0030,
+            this.deflectDashTex,
+            0.056,
+          );
+        }
+      } else {
+        this.objRibbon.visible = false;
+        this.deflectRibbon.visible = false;
+      }
     } else if (pred.hitCushion) {
-      this.objLine.visible = false;
-      // Single accurate dashed bank-shot cushion rebound preview (never noisy multiple rebounds)
-      const rawRebLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
-      const clampedRebLen = Math.min(rawRebLen, Math.max(0.32, 1.45 * guideScale));
-      this.deflectLine.visible = clampedRebLen > 0.025;
-      this.deflectLineMat.color.set('#a8d6f0');
-      this.deflectLinePositions[0] = pred.hitX;
-      this.deflectLinePositions[1] = y;
-      this.deflectLinePositions[2] = pred.hitZ;
-      this.deflectLinePositions[3] = pred.hitX + pred.deflectDirX * clampedRebLen;
-      this.deflectLinePositions[4] = y;
-      this.deflectLinePositions[5] = pred.hitZ + pred.deflectDirZ * clampedRebLen;
-      this.deflectLine.geometry.attributes.position.needsUpdate = true;
-      this.deflectLine.computeLineDistances();
+      this.objRibbon.visible = false;
+      if (this.bankShotEnabled) {
+        const rawRebLen = Math.hypot(pred.deflectEndX - pred.hitX, pred.deflectEndZ - pred.hitZ);
+        const clampedRebLen =
+          pred.reboundPocketIndex !== null
+            ? rawRebLen
+            : Math.min(rawRebLen, Math.max(0.36, 2.2 * guideScale));
+        this.deflectRibbonMat.color.set(
+          pred.reboundPocketIndex !== null ? '#6fe0a4' : '#92cef0',
+        );
+        this.deflectRibbonMat.opacity = pred.reboundPocketIndex !== null ? 0.88 : 0.78;
+        placeRibbon(
+          this.deflectRibbon,
+          pred.hitX,
+          pred.hitZ,
+          pred.hitX + pred.deflectDirX * clampedRebLen,
+          pred.hitZ + pred.deflectDirZ * clampedRebLen,
+          0.0036,
+          this.deflectDashTex,
+          0.068,
+        );
+      } else {
+        this.deflectRibbon.visible = false;
+      }
     } else {
-      // Clean direct pocket shot: primary line ends right at the pocket capture marker
-      this.objLine.visible = false;
-      this.deflectLine.visible = false;
+      this.objRibbon.visible = false;
+      this.deflectRibbon.visible = false;
     }
   }
 
@@ -2303,8 +2722,8 @@ export class PoolScene3D {
   }
 
   /**
-   * Mathematically compute the exact camera distance and lookAt offset so ALL 8 outer table corners
-   * (and therefore ALL 6 pockets + hardwood rails) stay framed inside the unobstructed HUD safe area.
+   * Exact perspective NDC frustum fitter: binary-searches the tightest camera distance so ALL outer table
+   * rail corners and all 6 pocket rims sit snugly inside the unobstructed HUD safe area with minimal floor waste.
    */
   private computeFittedTablePose(
     yaw: number,
@@ -2322,12 +2741,13 @@ export class PoolScene3D {
 
     const topFrac = Math.min(0.28, this.safeTopPx / viewH);
     const bottomFrac = Math.min(0.32, this.safeBottomPx / viewH);
-    const sideFrac = Math.min(0.14, this.safeSidePx / viewW);
+    const sideFrac = Math.min(isPortrait ? 0.24 : 0.20, this.safeSidePx / viewW);
 
-    const usableV = Math.max(0.45, 1.0 - topFrac - bottomFrac);
-    const usableH = Math.max(0.55, 1.0 - sideFrac * 2);
-    // Vertical shift in NDC so table center lands centered between top HUD and bottom dock
-    const centerOffsetNDCY = (bottomFrac - topFrac); // positive shifts look target down -> table moves slightly up
+    const usableV = Math.max(0.46, 1.0 - topFrac - bottomFrac);
+    const usableH = Math.max(isPortrait ? 0.48 : 0.56, 1.0 - sideFrac * 2);
+    const ndcBottom = -1 + 2 * bottomFrac;
+    const ndcTop = 1 - 2 * topFrac;
+    const ndcCenterY = (ndcBottom + ndcTop) * 0.5;
 
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const tanV = Math.tan(vFov * 0.5);
@@ -2336,28 +2756,28 @@ export class PoolScene3D {
     const tableCenterY = TABLE_SURFACE_Y + 0.02;
 
     if (isTopDown) {
-      outLook.set(0, tableCenterY, 0);
+      // True centered vertical top-down view with tight clean border so the table fills the viewport
+      const tightMargin = 1.035;
       if (isPortrait) {
-        // Vertical portrait orientation: cue ball at bottom near thumbs, rack at top (ZERO gimbal lock!)
+        // Portrait top-down: align long table axis vertically (+X toward top of screen)
         outUp.set(1, 0, 0);
-        const halfScreenH = TABLE_OUTER_HALF_X * 1.11;
-        const halfScreenW = TABLE_OUTER_HALF_Z * 1.11;
+        const halfScreenH = TABLE_OUTER_HALF_X * tightMargin;
+        const halfScreenW = TABLE_OUTER_HALF_Z * tightMargin;
         const distH = halfScreenH / (tanV * usableV);
         const distW = halfScreenW / (tanH * usableH);
         const dist = Math.max(distH, distW) * zoom;
-        // Shift camera along screen-down (-X) slightly to keep centered between HUD bars
-        const shiftX = -centerOffsetNDCY * dist * tanV;
+        const shiftX = -ndcCenterY * dist * tanV;
         outPos.set(shiftX, tableCenterY + dist, 0);
         outLook.set(shiftX, tableCenterY, 0);
       } else {
-        // Horizontal desktop/landscape orientation: cue ball left, rack right (all 6 pockets framed!)
+        // Landscape top-down: align long table axis horizontally (-Z toward top of screen)
         outUp.set(0, 0, -1);
-        const halfScreenW = TABLE_OUTER_HALF_X * 1.12;
-        const halfScreenH = TABLE_OUTER_HALF_Z * 1.12;
+        const halfScreenW = TABLE_OUTER_HALF_X * tightMargin;
+        const halfScreenH = TABLE_OUTER_HALF_Z * tightMargin;
         const distW = halfScreenW / (tanH * usableH);
         const distH = halfScreenH / (tanV * usableV);
         const dist = Math.max(distW, distH) * zoom;
-        const shiftZ = centerOffsetNDCY * dist * tanV;
+        const shiftZ = ndcCenterY * dist * tanV;
         outPos.set(0, tableCenterY + dist, shiftZ);
         outLook.set(0, tableCenterY, shiftZ);
       }
@@ -2371,7 +2791,6 @@ export class PoolScene3D {
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
 
-    // Direction from table center TO camera
     const offsetX = cp * cy;
     const offsetY = sp;
     const offsetZ = cp * sy;
@@ -2380,39 +2799,71 @@ export class PoolScene3D {
     _camRight.crossVectors(_camForward, outUp).normalize();
     _camUp.crossVectors(_camRight, _camForward).normalize();
 
-    // Project all 8 outer table corners onto camera view axes to guarantee exact zero cropping
-    const yMin = TABLE_SURFACE_Y - 0.03;
-    const yMax = TABLE_SURFACE_Y + RAIL_HEIGHT + 0.04;
-    let requiredDist = 1.6;
-    const padX = 1.06;
-    const padY = 1.08;
+    const yMin = TABLE_SURFACE_Y - 0.01;
+    const yMax = TABLE_SURFACE_Y + RAIL_HEIGHT + 0.032;
+    const hx = TABLE_OUTER_HALF_X + 0.015;
+    const hz = TABLE_OUTER_HALF_Z + 0.015;
+    const maxSpanX = usableH * 1.94; // [-usableH*0.97, +usableH*0.97]
+    const maxSpanY = usableV * 1.92; // vertical span inside safe window [ndcBottom, ndcTop]
 
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        for (const cyCorner of [yMin, yMax]) {
-          _vec3C.set(sx * TABLE_OUTER_HALF_X, cyCorner - tableCenterY, sz * TABLE_OUTER_HALF_Z);
-          const px = Math.abs(_vec3C.dot(_camRight)) * padX;
-          const py = Math.abs(_vec3C.dot(_camUp)) * padY;
-          const pz = _vec3C.dot(_camForward); // positive when closer to camera
-          const dForX = px / (tanH * usableH) - pz;
-          const dForY = py / (tanV * usableV) - pz;
-          if (dForX > requiredDist) requiredDist = dForX;
-          if (dForY > requiredDist) requiredDist = dForY;
+    // Measure actual projected NDC bounding box at distance d along view ray from table center
+    const measureBounds = (d: number) => {
+      _vec3A.set(0, tableCenterY, 0).addScaledVector(_camForward, -d);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          for (const py of [yMin, yMax]) {
+            _vec3C.set(sx * hx - _vec3A.x, py - _vec3A.y, sz * hz - _vec3A.z);
+            const zCam = _vec3C.dot(_camForward);
+            if (zCam <= 0.14) return null;
+            const nx = _vec3C.dot(_camRight) / (zCam * tanH);
+            const ny = _vec3C.dot(_camUp) / (zCam * tanV);
+            if (nx < minX) minX = nx;
+            if (nx > maxX) maxX = nx;
+            if (ny < minY) minY = ny;
+            if (ny > maxY) maxY = ny;
+          }
         }
+      }
+      return { minX, maxX, minY, maxY };
+    };
+
+    const fitsAt = (d: number): boolean => {
+      const b = measureBounds(d);
+      if (!b) return false;
+      return b.maxX - b.minX <= maxSpanX && b.maxY - b.minY <= maxSpanY;
+    };
+
+    // Binary search the tightest camera distance fitting all outer table rails & 6 pockets cleanly
+    let lo = 0.95;
+    let hi = 7.4;
+    if (!fitsAt(hi)) {
+      lo = hi;
+    } else {
+      for (let i = 0; i < 16; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (fitsAt(mid)) hi = mid;
+        else lo = mid;
       }
     }
 
-    const finalDist = requiredDist * zoom;
-    // Shift look target down along camera up axis to center table inside clear window between HUD bars
-    const shiftUp = -centerOffsetNDCY * finalDist * tanV;
+    const finalDist = hi * zoom;
+    const finalBounds = measureBounds(finalDist);
+    // Shift camera target along _camUp so the actual projected table midpoint lands exactly at ndcCenterY
+    // (eliminates wasted background/wall space caused by perspective foreshortening of the far rail).
+    const projectedMidY = finalBounds ? (finalBounds.minY + finalBounds.maxY) * 0.5 : 0;
+    const shiftUp = (projectedMidY - ndcCenterY) * finalDist * tanV;
     outLook.set(0, tableCenterY, 0).addScaledVector(_camUp, shiftUp);
     outPos.copy(outLook).addScaledVector(_camForward, -finalDist);
   }
 
   /**
-   * 1. STANDARD GAMEPLAY (Default): Natural elevated three-quarter player perspective.
-   * Feels like standing comfortably back from the table rail — rich 3D depth, clear cue ball & target
-   * separation, and keeps all six pockets comfortably framed inside the unobstructed viewport.
+   * 1. STANDARD GAMEPLAY (Default): Stationary elevated horizontal club perspective matching
+   * the reference layout — large centered table between left Power bar and right Aim Slider,
+   * all six gold-trimmed pockets clearly visible, cue stick rotates freely 360° around the cue ball.
    */
   private computeStandardGameplayPose(
     isPortrait: boolean,
@@ -2421,28 +2872,26 @@ export class PoolScene3D {
     outUp: THREE.Vector3,
   ): void {
     const userDist = this.cameraDistance * this.camZoom;
-    const fineMul = this.fineAim ? 0.94 : 1.0;
-    const shotPush = this.cueStrikeAnim > 0 ? 0.96 : 1.0;
+    const fineMul = this.fineAim ? 0.96 : 1.0;
+    const shotPush = this.cueStrikeAnim > 0 ? 0.98 : 1.0;
 
-    // Natural elevated 3/4 view positioned directly behind the cue stick.
-    // Using computeFittedTablePose guarantees all 6 pockets stay strictly visible
-    // between the top HUD and bottom dock on desktop, mobile portrait, and landscape
-    // at any 360-degree aiming angle without clipping.
-    const yaw = this.aimAngle + Math.PI;
-    const pitch = isPortrait ? 0.72 : 0.48;
-    const zoom = Math.max(0.72, userDist * fineMul * shotPush) * (isPortrait ? 1.02 : 1.01);
+    // Landscape: true horizontal rectangular table framing (side-on elevated view matching reference image).
+    // Portrait: vertically oriented table framing so long axis fits tall mobile screens cleanly.
+    const yaw = isPortrait ? Math.PI : Math.PI * 0.5;
+    const pitch = isPortrait ? 1.14 : 1.06;
+    const zoom = Math.max(0.76, userDist * fineMul * shotPush);
 
     this.computeFittedTablePose(yaw, pitch, zoom, false, outPos, outLook, outUp);
 
-    // Keep camera safely inside club room walls & well above table rails
+    // Keep camera safely inside club room walls & comfortably elevated above table rails
     outPos.x = Math.max(-4.85, Math.min(4.85, outPos.x));
     outPos.z = Math.max(-3.75, Math.min(3.75, outPos.z));
-    outPos.y = Math.max(TABLE_SURFACE_Y + RAIL_HEIGHT + 0.55, Math.min(4.2, outPos.y));
+    outPos.y = Math.max(TABLE_SURFACE_Y + RAIL_HEIGHT + 0.68, Math.min(4.3, outPos.y));
   }
 
   /**
-   * 2. PRECISION AIM: Closer elevated view right behind the cue stick for fine cut angles & safeties.
-   * Never changes the actual aiming angle or physics.
+   * 2. PRECISION AIM: Dedicated close-up aiming camera aligned strictly along the world-space shot vector.
+   * Keeps the cue ball, cue stick shaft/tip, and predicted target ball clearly visible without clipping.
    */
   private computePrecisionAimPose(
     isPortrait: boolean,
@@ -2458,27 +2907,40 @@ export class PoolScene3D {
     const dirX = Math.cos(this.aimAngle);
     const dirZ = Math.sin(this.aimAngle);
 
-    const userDist = this.cameraDistance * this.camZoom;
-    const shotPush = this.cueStrikeAnim > 0 ? 0.92 : 1.0;
+    const viewW = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const viewH = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const topFrac = Math.min(0.26, this.safeTopPx / viewH);
+    const bottomFrac = Math.min(0.32, this.safeBottomPx / viewH);
+    const ndcCenterY = bottomFrac - topFrac;
 
-    const distBehind = (isPortrait ? 1.38 : 1.24) * userDist * shotPush;
-    const eyeHeight = (isPortrait ? 0.62 : 0.50) * Math.pow(userDist, 0.72);
+    // Slight target-aware framing so nearby and mid-range target balls stay comfortably in view
+    const targetDist = this.lastAimGuide?.targetBallId !== null && this.lastAimGuide
+      ? Math.min(1.65, Math.max(0.45, this.lastAimGuide.distance))
+      : 1.05;
+
+    const userDist = this.cameraDistance * this.camZoom;
+    const shotPush = this.cueStrikeAnim > 0 ? 0.94 : 1.0;
+
+    // Position comfortably behind & elevated above cue stick shaft so neither butt nor tip clips the near plane
+    const distBehind = (isPortrait ? 1.32 : 1.18) * userDist * shotPush;
+    const eyeHeight = (isPortrait ? 0.56 : 0.44) * Math.pow(userDist, 0.72);
 
     outPos.set(
       anchorX - dirX * distBehind,
-      TABLE_SURFACE_Y + BALL_RADIUS + Math.max(0.32, eyeHeight),
+      TABLE_SURFACE_Y + BALL_RADIUS + Math.max(0.36, eyeHeight),
       anchorZ - dirZ * distBehind,
     );
 
     outPos.x = Math.max(-4.85, Math.min(4.85, outPos.x));
     outPos.z = Math.max(-3.75, Math.min(3.75, outPos.z));
-    outPos.y = Math.max(TABLE_SURFACE_Y + RAIL_HEIGHT + 0.20, Math.min(3.35, outPos.y));
+    outPos.y = Math.max(TABLE_SURFACE_Y + RAIL_HEIGHT + 0.28, Math.min(3.2, outPos.y));
 
-    const lookDist = isPortrait ? 0.78 : 0.88;
-    const lookDrop = isPortrait ? 0.04 : 0.06;
+    // Shift look forward along shot line and slightly downward to place cue ball cleanly above the bottom dock
+    const lookDist = isPortrait ? Math.max(0.55, targetDist * 0.65) : Math.max(0.62, targetDist * 0.72);
+    const hudBiasDrop = Math.max(0.0, ndcCenterY * 0.45);
     outLook.set(
       anchorX + dirX * lookDist,
-      TABLE_SURFACE_Y - lookDrop,
+      TABLE_SURFACE_Y + BALL_RADIUS - hudBiasDrop,
       anchorZ + dirZ * lookDist,
     );
   }
@@ -2615,13 +3077,14 @@ export class PoolScene3D {
         dampK = this.isSoftwareGl ? 14 : 6.4 * Math.min(1.4, this.cameraSensitivity * 0.9 + 0.2);
       }
 
-      if (switchedMode || this.cameraDirtySnap) {
+      if (this.cameraDirtySnap) {
         this.camera.up.copy(_camUp);
       } else {
-        this.camera.up.lerp(_camUp, Math.min(1, dt * 12)).normalize();
+        const upLerp = switchedMode ? Math.min(1, dt * 10) : Math.min(1, dt * 12);
+        this.camera.up.lerp(_camUp, upLerp).normalize();
       }
       // Hide pendant lamp fixture whenever elevated camera approaches or rises past fixture bar height
-      this.pendantGroup.visible = !isTopDown && _vec3A.y < 1.88;
+      this.pendantGroup.visible = !isTopDown && _vec3A.y < 1.88 && this.camera.position.y < 1.92;
     }
 
     if (this.cameraDirtySnap || !this.lookTargetInit) {
@@ -2678,6 +3141,13 @@ export class PoolScene3D {
 
     this.ballTextures.forEach((t) => t.dispose());
     this.sharedBallRoughness?.dispose();
+    this.objDashTex?.dispose();
+    this.deflectDashTex?.dispose();
+    this.illegalMarkerTex?.dispose();
+    this.ghostOuterRingMat?.dispose();
+    this.ghostOuterRing?.geometry.dispose();
+    this.selectedBallRingMat?.dispose();
+    this.selectedBallRing?.geometry.dispose();
     this.composer?.dispose();
     this.envRT.dispose();
     this.pmremGenerator.dispose();

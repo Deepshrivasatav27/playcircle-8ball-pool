@@ -158,21 +158,21 @@ export function createBallTexture(id: number, anisotropy = 8): THREE.CanvasTextu
     ctx.ellipse(cx, cy, 88, 88, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Thin dark tournament rim
-    ctx.strokeStyle = 'rgba(18,16,14,0.34)';
-    ctx.lineWidth = 4;
+    // Thin dark tournament rim for crisp silhouette at distance
+    ctx.strokeStyle = 'rgba(14,12,10,0.52)';
+    ctx.lineWidth = 5;
     ctx.stroke();
 
     // Bold crisp numeral
-    ctx.fillStyle = '#0e1012';
-    ctx.font = '800 94px "DM Sans", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillStyle = '#090b0d';
+    ctx.font = '800 98px "DM Sans", "Helvetica Neue", Arial, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(palette.label, cx, cy + 4);
 
     // Classic underline bar under 6 and 9
     if (id === 6 || id === 9) {
-      ctx.fillRect(cx - 30, cy + 49, 60, 8);
+      ctx.fillRect(cx - 32, cy + 50, 64, 9);
     }
   }
 
@@ -752,13 +752,65 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.76)');
-  grad.addColorStop(0.42, 'rgba(0, 0, 0, 0.40)');
-  grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.12)');
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.80)');
+  grad.addColorStop(0.42, 'rgba(0, 0, 0, 0.44)');
+  grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.14)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Crisp small red prohibition marker (circle + diagonal slash) shown on illegal first-contact target balls */
+export function createProhibitionMarkerTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+  const r = 46;
+
+  // Subtle dark outer halo for instant contrast on any cloth or ball color
+  ctx.beginPath();
+  ctx.arc(c, c, r + 5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(12, 6, 6, 0.42)';
+  ctx.fill();
+
+  // Translucent dark-tinted interior so ball color remains subtly readable
+  ctx.beginPath();
+  ctx.arc(c, c, r - 6, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(30, 6, 6, 0.28)';
+  ctx.fill();
+
+  // Crisp crimson prohibition ring
+  ctx.beginPath();
+  ctx.arc(c, c, r, 0, Math.PI * 2);
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 11;
+  ctx.stroke();
+
+  // Diagonal slash matching standard prohibition sign
+  const d = (r - 2) * Math.SQRT1_2;
+  ctx.beginPath();
+  ctx.moveTo(c - d, c - d);
+  ctx.lineTo(c + d, c + d);
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 11;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Crisp thin inner highlight edge
+  ctx.beginPath();
+  ctx.arc(c, c, r, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 220, 220, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }

@@ -12,11 +12,20 @@ import {
   confirmCueBallPlacement,
   createInitialMatch,
   evaluateShotRules,
+  expireTurnTimeout,
   placeCueBall,
   resetCuePlacement,
   updateCueBallPreview,
   validateShotCommand,
 } from './game/rules';
+import {
+  getAuthoritativeNow,
+  getRemainingTurnSeconds,
+  pauseTurnTimer,
+  resumeTurnTimer,
+  startFreshTurnTimer,
+  stopTurnTimer,
+} from './game/turnTimer';
 import {
   appendAuditLog,
   loadAdminConfig,
@@ -59,9 +68,13 @@ export default function App() {
   const [match, setMatch] = useState<MatchState>(() =>
     createInitialMatch({ mode: 'ai', aiDifficulty: 'medium' }),
   );
-  const [power, setPower] = useState(0.62);
+  const [power, setPower] = useState(0.68);
   const [spin, setSpin] = useState<SpinInput>({ x: 0, y: 0 });
   const [aimAngle, setAimAngle] = useState(0);
+  const [selectedBallId, setSelectedBallId] = useState<number | null>(null);
+  const [turnSeconds, setTurnSeconds] = useState(60);
+  const [timeoutBannerActive, setTimeoutBannerActive] = useState(false);
+  const [chatBubble, setChatBubble] = useState<{ playerIndex: 0 | 1; text: string } | null>(null);
   const [touchMode, setTouchMode] = useState<'aim' | 'orbit'>('aim');
   const [fineAim, setFineAim] = useState(false);
   const [placementValid, setPlacementValid] = useState(true);
@@ -84,6 +97,8 @@ export default function App() {
   const aimAngleRef = useRef(aimAngle);
   aimAngleRef.current = aimAngle;
   const aiTimerRef = useRef<number | null>(null);
+  const timeoutBannerTimerRef = useRef<number | null>(null);
+  const chatBubbleTimerRef = useRef<number | null>(null);
 
   const { effective: effectiveOrientation, usePortraitStage } = resolveEffectiveOrientation(
     settings.screenOrientation ?? 'landscape',
@@ -133,15 +148,16 @@ export default function App() {
       const current = matchRef.current;
       const engine = engineRef.current;
       if (!engine) return;
+      const now = getAuthoritativeNow();
 
       const cmd: ShotCommand = {
-        commandId: `cmd_${current.matchId}_${current.sequence + 1}_${Date.now()}`,
+        commandId: `cmd_${current.matchId}_${current.sequence + 1}_${now}`,
         sequence: current.sequence + 1,
         playerIndex: playerIdx,
         angle,
         power: shotPower,
         spin: shotSpin,
-        timestamp: Date.now(),
+        timestamp: now,
       };
       const check = validateShotCommand(current, cmd);
       if (!check.valid) return;
@@ -149,8 +165,9 @@ export default function App() {
       engine.setAimAngle(angle);
       engine.setPower(shotPower);
       engine.setSpin(shotSpin);
+      setTimeoutBannerActive(false);
       setMatch((prev) => ({
-        ...prev,
+        ...stopTurnTimer(prev),
         phase: 'shooting',
         gameplayPhase: 'SHOT_EXECUTION',
       }));
@@ -193,6 +210,9 @@ export default function App() {
               ballInHand: false,
               kitchenOnly: false,
               gameplayPhase: working.gameplayPhase,
+              activeGroup: working.players[working.currentPlayer].group,
+              openTable: working.openTable,
+              isBreakShot: working.isBreakShot,
             });
           }
         }
@@ -211,12 +231,59 @@ export default function App() {
     return clearAITimer;
   }, [screen, match.turnNumber, match.sequence, match.currentPlayer, clearAITimer, executeValidatedShot]);
 
+  // Authoritative 60-second turn timer tick (only updates React when integer second changes)
+  useEffect(() => {
+    if (screen !== 'playing' || match.winner !== null) return;
+    const id = window.setInterval(() => {
+      const cur = matchRef.current;
+      if (screenRef.current !== 'playing' || cur.winner !== null) return;
+      const now = getAuthoritativeNow();
+      const nextSec = getRemainingTurnSeconds(cur, now);
+      setTurnSeconds((prev) => (prev === nextSec ? prev : nextSec));
+
+      if (
+        cur.turnExpiresAt !== null &&
+        now >= cur.turnExpiresAt &&
+        cur.phase !== 'shooting' &&
+        cur.phase !== 'simulating'
+      ) {
+        const exp = expireTurnTimeout(cur, now);
+        if (exp.expired) {
+          clearAITimer();
+          setMatch(exp.state);
+          setSelectedBallId(null);
+          engineRef.current?.setSelectedBallId(null);
+          setTurnSeconds(getRemainingTurnSeconds(exp.state, now));
+          setTimeoutBannerActive(true);
+          poolAudio.playFoul();
+          if (timeoutBannerTimerRef.current !== null) {
+            window.clearTimeout(timeoutBannerTimerRef.current);
+          }
+          timeoutBannerTimerRef.current = window.setTimeout(() => {
+            setTimeoutBannerActive(false);
+          }, 3400);
+        }
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [screen, match.winner, clearAITimer]);
+
+  useEffect(() => {
+    return () => {
+      if (timeoutBannerTimerRef.current !== null) window.clearTimeout(timeoutBannerTimerRef.current);
+      if (chatBubbleTimerRef.current !== null) window.clearTimeout(chatBubbleTimerRef.current);
+    };
+  }, []);
+
   const handleShotComplete = useCallback((result: ShotResult, commandId: string) => {
     const prev = matchRef.current;
     const evalRes = evaluateShotRules(prev, result, commandId);
     setMatch(evalRes.nextState);
+    setTurnSeconds(getRemainingTurnSeconds(evalRes.nextState, getAuthoritativeNow()));
     setSpin({ x: 0, y: 0 });
+    setSelectedBallId(null);
     engineRef.current?.setSpin({ x: 0, y: 0 });
+    engineRef.current?.setSelectedBallId(null);
 
     if (evalRes.foul && !evalRes.matchEnded) {
       poolAudio.playFoul();
@@ -267,6 +334,9 @@ export default function App() {
       ballInHand: false,
       kitchenOnly: false,
       gameplayPhase: res.state.gameplayPhase,
+      activeGroup: res.state.players[res.state.currentPlayer].group,
+      openTable: res.state.openTable,
+      isBreakShot: res.state.isBreakShot,
     });
   }, []);
 
@@ -280,11 +350,43 @@ export default function App() {
       ballInHand: next.ballInHand,
       kitchenOnly: next.ballInHandKitchenOnly,
       gameplayPhase: next.gameplayPhase,
+      activeGroup: next.players[next.currentPlayer].group,
+      openTable: next.openTable,
+      isBreakShot: next.isBreakShot,
     });
   }, []);
 
-  const handleSafeAreaChange = useCallback((topPx: number, bottomPx: number) => {
-    engineRef.current?.setSafeAreaInsets(topPx, bottomPx, 18);
+  const handleSafeAreaChange = useCallback((topPx: number, bottomPx: number, sidePx = 104) => {
+    engineRef.current?.setSafeAreaInsets(topPx, bottomPx, sidePx);
+  }, []);
+
+  const handleAimDelta = useCallback((deltaRad: number) => {
+    engineRef.current?.nudgeAimAngle(deltaRad);
+  }, []);
+
+  const handleSendQuickChat = useCallback((text: string) => {
+    poolAudio.playUiClick();
+    setChatBubble({ playerIndex: 0, text });
+    if (chatBubbleTimerRef.current !== null) window.clearTimeout(chatBubbleTimerRef.current);
+    chatBubbleTimerRef.current = window.setTimeout(() => setChatBubble(null), 3200);
+  }, []);
+
+  const handlePauseGame = useCallback(() => {
+    const now = getAuthoritativeNow();
+    setMatch((prev) => pauseTurnTimer(prev, now));
+    setScreen('paused');
+    engineRef.current?.setAppMode('paused');
+  }, []);
+
+  const handleResumeGame = useCallback(() => {
+    const now = getAuthoritativeNow();
+    setMatch((prev) => {
+      const next = resumeTurnTimer(prev, now);
+      setTurnSeconds(getRemainingTurnSeconds(next, now));
+      return next;
+    });
+    setScreen('playing');
+    engineRef.current?.setAppMode('playing');
   }, []);
 
   const handlePowerAdjustingChange = useCallback((active: boolean) => {
@@ -334,6 +436,9 @@ export default function App() {
             return next;
           });
         },
+        onTargetBallSelect: (ballId) => {
+          setSelectedBallId(ballId);
+        },
       },
       settingsRef.current,
     );
@@ -345,10 +450,16 @@ export default function App() {
       ballInHand: initial.ballInHand,
       kitchenOnly: initial.ballInHandKitchenOnly,
       gameplayPhase: initial.gameplayPhase,
+      activeGroup: initial.players[initial.currentPlayer].group,
+      openTable: initial.openTable,
+      isBreakShot: initial.isBreakShot,
     });
 
-    // Honor ?autostart=1 for instant play / verification
+    // Honor ?autostart=1 for instant play / verification with a fresh 60-second turn timer
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1') {
+      const now = getAuthoritativeNow();
+      setMatch((prev) => startFreshTurnTimer(prev, now));
+      setTurnSeconds(60);
       engine.setAppMode('playing');
       setScreen('playing');
     }
@@ -367,6 +478,9 @@ export default function App() {
       ballInHand: match.ballInHand,
       kitchenOnly: match.ballInHandKitchenOnly,
       gameplayPhase: match.gameplayPhase,
+      activeGroup: active.group,
+      openTable: match.openTable,
+      isBreakShot: match.isBreakShot,
     });
   }, [match]);
 
@@ -401,6 +515,10 @@ export default function App() {
         roomCode: opts?.roomCode,
       });
       setMatch(next);
+      setTurnSeconds(60);
+      setTimeoutBannerActive(false);
+      setSelectedBallId(null);
+      engineRef.current?.setSelectedBallId(null);
       setSpin({ x: 0, y: 0 });
       setPower(0.68);
       setAimAngle(0);
@@ -417,6 +535,9 @@ export default function App() {
         ballInHand: false,
         kitchenOnly: false,
         gameplayPhase: next.gameplayPhase,
+        activeGroup: next.players[next.currentPlayer].group,
+        openTable: next.openTable,
+        isBreakShot: next.isBreakShot,
       });
       engineRef.current?.setAppMode('playing');
       if (document.activeElement instanceof HTMLElement) {
@@ -449,8 +570,14 @@ export default function App() {
       if (patch.guidelineLength !== undefined || patch.aimSensitivity !== undefined) {
         engineRef.current?.applyControlSettings(next.guidelineLength, next.aimSensitivity);
       }
+      if (patch.guidelineEnabled !== undefined) {
+        engineRef.current?.setGuidelineEnabled(patch.guidelineEnabled);
+      }
       if (patch.trajectoryAssist !== undefined) {
         engineRef.current?.setTrajectoryAssist(patch.trajectoryAssist);
+      }
+      if (patch.bankShotEnabled !== undefined) {
+        engineRef.current?.setBankShotEnabled(patch.bankShotEnabled);
       }
       if (patch.cameraDistance !== undefined || patch.cameraSensitivity !== undefined) {
         engineRef.current?.applyCameraSettings(
@@ -539,8 +666,7 @@ export default function App() {
       if (screenRef.current === 'playing') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
-          setScreen('paused');
-          engineRef.current?.setAppMode('paused');
+          handlePauseGame();
         } else if (e.code === 'KeyC') {
           toggleCamera();
         } else if (e.code === 'KeyM') {
@@ -564,27 +690,26 @@ export default function App() {
       } else if (screenRef.current === 'paused') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
-          setScreen('playing');
-          engineRef.current?.setAppMode('playing');
+          handleResumeGame();
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [startNewMatch, toggleCamera, updateSettings, handleHumanShoot, handleConfirmPlacement]);
+  }, [startNewMatch, toggleCamera, updateSettings, handleHumanShoot, handleConfirmPlacement, handlePauseGame, handleResumeGame]);
 
   return (
     <main
       className={`relative w-full h-full overflow-hidden flex items-center justify-center ${
-        usePortraitStage ? 'bg-[#06090b]' : 'bg-[#0b0e10]'
+        usePortraitStage ? 'bg-[#120a05]' : 'bg-[#190e07]'
       }`}
     >
       {/* Orientation stage: full-bleed Landscape (default) or centered 9:16 Portrait stage on wide desktop/web */}
       <div
         data-testid="game-stage"
         data-orientation={effectiveOrientation}
-        className={`relative h-full w-full overflow-hidden bg-[#0b0e10] ${
+        className={`relative h-full w-full overflow-hidden bg-[#190e07] ${
           usePortraitStage
             ? 'max-w-[min(100vw,calc(100dvh*9/16))] border-x border-[rgba(212,175,106,0.22)] shadow-[0_0_80px_rgba(0,0,0,0.85)]'
             : ''
@@ -616,13 +741,35 @@ export default function App() {
             soundEnabled={settings.soundEnabled}
             power={power}
             spin={spin}
+            aimAngleRad={aimAngle}
+            aimSensitivity={settings.aimSensitivity}
+            guidelineEnabled={settings.guidelineEnabled ?? true}
+            trajectoryAssist={settings.trajectoryAssist ?? true}
+            bankShotEnabled={settings.bankShotEnabled ?? true}
+            selectedBallId={selectedBallId}
+            turnSeconds={turnSeconds}
+            timeoutBannerActive={timeoutBannerActive}
+            chatBubble={chatBubble}
             onPowerChange={setPower}
             onPowerAdjustingChange={handlePowerAdjustingChange}
             onSpinChange={setSpin}
+            onAimDelta={handleAimDelta}
             onShoot={handleHumanShoot}
             onConfirmPlacement={handleConfirmPlacement}
             onResetPlacement={handleResetPlacement}
             onSetCameraMode={handleSetCameraMode}
+            onToggleAimAssist={() => {
+              poolAudio.playUiClick();
+              updateSettings({ trajectoryAssist: !(settingsRef.current.trajectoryAssist ?? true) });
+            }}
+            onToggleGuideline={() => {
+              poolAudio.playUiClick();
+              updateSettings({ guidelineEnabled: !(settingsRef.current.guidelineEnabled ?? true) });
+            }}
+            onToggleBankShot={() => {
+              poolAudio.playUiClick();
+              updateSettings({ bankShotEnabled: !(settingsRef.current.bankShotEnabled ?? true) });
+            }}
             onToggleTouchMode={() => {
               setTouchMode((prev) => {
                 const next = prev === 'aim' ? 'orbit' : 'aim';
@@ -638,11 +785,14 @@ export default function App() {
               });
             }}
             onToggleSound={() => updateSettings({ soundEnabled: !settings.soundEnabled })}
-            onSafeAreaChange={handleSafeAreaChange}
-            onPause={() => {
-              setScreen('paused');
-              engineRef.current?.setAppMode('paused');
+            onSendQuickChat={handleSendQuickChat}
+            onOpenSettings={() => {
+              poolAudio.playUiClick();
+              setLobbyInitialTab('settings');
+              setLobbyOpen(true);
             }}
+            onSafeAreaChange={handleSafeAreaChange}
+            onPause={handlePauseGame}
           />
         )}
       </div>
@@ -650,10 +800,7 @@ export default function App() {
       {screen === 'paused' && !lobbyOpen && (
         <PauseModal
           language={settings.language}
-          onResume={() => {
-            setScreen('playing');
-            engineRef.current?.setAppMode('playing');
-          }}
+          onResume={handleResumeGame}
           onOpenSettings={() => {
             setLobbyInitialTab('settings');
             setLobbyOpen(true);

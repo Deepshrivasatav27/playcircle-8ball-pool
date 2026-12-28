@@ -48,7 +48,11 @@ export const SpinControl: React.FC<SpinControlProps> = ({
         e.stopPropagation();
         if (disabled) return;
         draggingRef.current = true;
-        e.currentTarget.setPointerCapture(e.pointerId);
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture failures on synthetic or restricted WebView pointers
+        }
         updateFromPointer(e.clientX, e.clientY);
       }}
       onPointerMove={(e) => {
@@ -59,9 +63,19 @@ export const SpinControl: React.FC<SpinControlProps> = ({
       onPointerUp={(e) => {
         e.stopPropagation();
         draggingRef.current = false;
+        try {
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release failures
+        }
       }}
       onPointerCancel={(e) => {
         e.stopPropagation();
+        draggingRef.current = false;
+      }}
+      onLostPointerCapture={() => {
         draggingRef.current = false;
       }}
       onClick={(e) => e.stopPropagation()}
