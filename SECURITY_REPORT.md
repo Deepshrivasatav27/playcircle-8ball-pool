@@ -1,19 +1,26 @@
 # Security Report — PlayCircle 8-Ball Pool v1.3.0
 
-## Automated Static Checks Performed
+## Root Causes Repaired in This Repository
 
-- Scanned `src/` and `index.html` for unsafe DOM/code sinks (`eval`, `new Function`, `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `document.write`), hardcoded secrets (`AIza...`, `sk-...`, `ghp_...`), and wildcard `postMessage(..., '*')`.
-- Result: **CLEAN** (0 matches found).
+1. **Nested Archive Removed**: Deleted the committed/exported root archive `playcircle-8ball-pool-v1.3.0.zip` and added `*.zip` and `release/` to `.gitignore` so future GitHub exports never contain nested archives.
+2. **Flat Sandbox Packaging & Integrity**: Replaced the non-flat `dist/`-wrapped ZIP with `scripts/build-release-package.mjs`, which emits a flat `release/playcircle-8ball-pool-v1.3.0.zip` containing root `index.html`, `assets/` (excluding `assets/aistudio/` screenshots), `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `inventory.json`, and `SHA256SUMS.txt`.
+3. **Host Bridge Hardening (`src/game/hostBridge.ts`)**:
+   - Rejected wildcard `gameId: '*'` in `parseHostEnvelope()` (exact `playcircle-8ball-pool` required).
+   - Removed implicit `document.referrer` trust in `createDefaultAllowedOrigins()` — now trusts only `window.location.origin` and explicit origins declared via `<meta name="playcircle-host-origins" content="...">`.
+   - Enforces origin allowlisting, `event.source === window.parent`, `16 KB` payload bound, fail-closed `verifiedByHost === true`, and `https:` avatar URLs.
+4. **Production Debug & Dev-Runtime Stripping (`src/game/PoolScene3D.ts`, `scripts/build-release-package.mjs`)**: Gated both registration and cleanup of `window.__POOL_DEBUG__` behind `import.meta.env.DEV` (without optional chaining) and forced `NODE_ENV=production` with `--mode production` during release builds, completely stripping `__POOL_DEBUG__`, `jsxDEV`, and local `/app/applet/` build paths.
+5. **Zero External Runtime Network Calls (`index.html`)**: Removed external Google Fonts `<link>` tags so the game runs cleanly with `allowedDomains: []` under strict HTML5 sandbox CSP.
+6. **Fail-Closed Package Validator (`scripts/validate-game-package.mjs`)**: Rejects corrupt/encrypted entries, nested archives, path traversal, symlinks, duplicate normalized paths, forbidden repo files/extensions, zip-bomb ratios, broken relative assets, invalid manifests/permissions/domains, tampered SHA-256 checksums, hardcoded secret patterns, `eval()`, `new Function()`, `document.write()`, wildcard `postMessage(..., '*')`, `__POOL_DEBUG__`, `jsxDEV`, and `/app/applet/` path leaks.
 
-## Safeguards Implemented
+## Automated Static Findings & Review Notes
 
-1. **Origin-Validated Host Bridge**: `PlayCircleHostBridge` rejects `null`, `*`, and non-allowlisted origins, verifies `event.source === window.parent` when embedded, bounds envelope size to `16 KB`, and strictly allowlists inbound message types.
-2. **Fail-Closed Identity**: Client never trusts arbitrary player IDs or unverified host claims; `verifiedByHost === true` is required for `authenticated` state. Dynamic avatar URLs are restricted to `https:`.
-3. **Multiplayer Replay & Rate-Limit Guards**: `ActionRateLimiter` enforces sliding-window limits; `ShotReplayGuard` blocks duplicate `commandId` values and non-monotonic sequences; `isValidRoomCode` enforces unambiguous 6-char room codes.
-4. **No Hardcoded Secrets**: Zero API keys, service-role keys, tokens, or `.env` files are bundled in the release package.
-5. **No Unsafe Sandbox Overrides**: Game runs cleanly inside an isolated iframe with relative asset URLs (`./`) and never mutates parent window globals.
-6. **Honest Rewards & Stats Isolation**: AI practice and local preview matches never modify real-player ratings or fabricate coin payouts.
+- **Package Validator (`npm run validate:package`)**: `PASS` (0 blocking findings, 0 warnings).
+- **Hardcoded Secrets / Unsafe Sinks**: None found in packaged runtime files.
+- **Unused Dependencies in Repo `package.json`**: `@google/genai`, `dotenv`, `express` are declared in `package.json` but not imported or bundled in client runtime code. `bun.lock` was intentionally preserved.
+- **Reference SQL DDL File (`src/game/dbSchemaReference.ts`)**: Contains an embedded SQL blueprint string (`SUPABASE_MIGRATION_BLUEPRINT`) and preview references imported by `LobbyModal.tsx`. Retained to preserve existing working UI; inspect during external AI/manual review in case the PlayCircle AI reviewer flagged it.
 
-## Remaining Production Backend Controls (External)
+## External Verification Status (Not Available in This Workspace)
 
-When connecting a live PlayCircle backend, server-side JWT/session verification, RLS policies, WebSocket rate limits, authoritative physics validation, and authoritative 60s shot timer enforcement must be deployed on the server.
+- **Exact 3 PlayCircle AI Review Findings**: `BLOCKED` (quarantined PlayCircle AI review log is not present in this repository).
+- **10 External Security Scanners** (`clamscan`, `yara`, `trivy`, `osv-scanner`, `scancode`, `syft`, `grype`, `gitleaks`, `semgrep`, `nomos`): `BLOCKED` (binaries not installed in this container).
+- **Isolated QA Sandbox (Chromium/Playwright) & Worker Attestation**: `BLOCKED` (workers, Docker, Chromium, and Playwright are not configured here).

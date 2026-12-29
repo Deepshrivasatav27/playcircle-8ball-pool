@@ -1,0 +1,365 @@
+PLAYCIRCLE — UNIVERSAL GAME IMPORT, BUILD, SECURITY VALIDATION & RELEASE REPAIR
+GitHub URL + Direct ZIP/File Upload | Existing Super Admin Game Upload & Deployment Center
+
+PROJECT CONTEXT
+Existing product: PlayCircle: Games & Chat
+Target game: PlayCircle 8-Ball Pool v1.3.0
+GitHub repository previously used:
+https://github.com/Deepshrivasatav27/playcircle-8ball-pool
+
+CURRENT OBSERVED ISSUE
+The Super Admin Game Upload Center shows:
+- ZIP Structure & Archive Security: FAIL — nested archive detected:
+  playcircle-8ball-pool-main/playcircle-8ball-pool-v1.3.0.zip
+- Safe Quarantined Extraction: FAIL — no servable web runtime artifacts extracted.
+- PlayCircle Manifest v1.0 Validation: FAIL — manifest missing or invalid.
+- File Checksum & Extraction Inventory: FAIL — inventory/checksums missing.
+- AI Review: FAIL — 3 critical/high findings block release.
+- Isolated QA Sandbox: BLOCKED — worker not configured.
+- 10-Scanner Security Matrix: BLOCKED — external scanner workers have not executed.
+- Worker Attestation: BLOCKED — no attested scanner/QA executions recorded.
+- Release Artifact Integrity: FAIL — verified entry point missing.
+The upload integrity/checksum, dependency hygiene, runtime compatibility, permissions/network allowlist, catalog ID/version checks and server authorization/audit gates showed PASS in the screenshots. Revalidate all gates; do not assume previous results remain valid after rebuilding.
+
+PRIMARY OBJECTIVE
+Make the existing PlayCircle import pipeline reliably accept BOTH:
+A. A GitHub repository URL.
+B. A direct upload of a ZIP or supported game-package file.
+
+Both input methods must produce the same canonical, flat, verified PlayCircle release package and pass the same security/review/QA/release gates. Fix the actual root causes. Do not weaken security checks to make a package pass.
+
+IMPORTANT: A GitHub source archive is not automatically a game release package. A direct ZIP is not automatically safe or ready to run. Inspect, build and validate either input appropriately.
+
+PART 1 — INSPECT THE EXISTING IMPLEMENTATION FIRST
+Inspect the existing repository and reuse the existing PlayCircle pipeline. Do not create duplicate upload centers, duplicate release pipelines, duplicate catalog systems or parallel matchmaking/game deployment systems.
+
+Inspect at minimum:
+- server/services/gamePackageValidator.js
+- server/services/gamePipelineInspector.js
+- server/services/creatorQaSecurityService.js
+- server/services/playCircleGameReviewAi.js
+- server/services/superAdminGamePipelineStore.js
+- server/services/superAdminUploadStorage.js
+- server/routes/superAdminGamePipelineRoutes.js
+- server/routes/superAdminGamePipelineRoutes.test.js
+- docs/EXTERNAL_GAME_PACKAGE_CONTRACT.md
+- scripts/validate-game-package.mjs
+- src/core/superAdminGameCenter.ts
+- src/services/superAdminGameCenterClient.ts
+- src/components/SandboxedGamePlayer.tsx
+- src/screens/GamesCatalogScreen.tsx
+- src/components/admin/SuperAdminGameUploadCenter.tsx
+- workers/scanner-worker/
+- workers/qa-worker/
+- docker-compose.multi-server.yml
+- canonical PlayCircle Manifest v1.0 schema and all 15 release-gate implementations.
+
+Trace the complete import flow from user input to quarantine, extraction, inventory, scanning, AI review, QA, release gates, approval, publication, catalog and sandboxed launch.
+
+PART 2 — SUPPORT BOTH INPUT METHODS
+
+A. GITHUB URL IMPORT
+- Accept supported public GitHub repository URLs through the existing authorized import interface.
+- Validate URL, host, repository path, selected branch/tag/commit and redirect destinations.
+- Prevent SSRF, private-IP access, metadata access, arbitrary protocols and unsafe redirects.
+- Fetch the selected source revision and record canonical repository URL, branch/tag, commit SHA, source archive SHA-256 and import timestamp.
+- Do not trust a branch name alone; pin the resolved commit SHA for reproducibility.
+- Inspect repository structure before deciding how to build.
+- Detect package.json, lockfiles, build scripts, index.html, source directories, public assets, existing release archives, legal notices and runtime dependencies.
+- Never assume a GitHub-generated source ZIP is a deployable release.
+- Never pass a repository source archive directly to the game runtime.
+
+B. DIRECT ZIP / FILE UPLOAD
+- Accept supported direct game-package ZIP uploads through the existing upload UI.
+- Record original filename, size, SHA-256 and upload metadata.
+- Validate the archive central directory before extraction.
+- Reject encrypted archives, unsafe paths, path traversal, absolute paths, symlinks, special files, duplicate normalized paths, Unicode/bidi/control-character tricks, malformed archives, decompression bombs and nested archives according to the existing security contract.
+- Do not execute files during inspection or extraction.
+- Do not silently extract nested ZIPs.
+- If a ZIP contains another ZIP, quarantine and report the exact path. Do not auto-extract it through the production pipeline.
+- If the user supplied a source project as a ZIP, allow a separately controlled build-workspace inspection/build workflow only after safe archive validation; the final release ZIP must be flat and contain no nested archives.
+- Support only explicitly documented file types. Do not treat arbitrary files as executable game packages.
+
+Both methods must converge into the same canonical build artifact and use the same validation, checksum, scanner, AI, QA, attestation and release gates.
+
+PART 3 — DETERMINE SOURCE PROJECT VS PREBUILT RELEASE
+For either import method, classify the input accurately:
+- SOURCE_PROJECT
+- PREBUILT_RELEASE
+- INVALID_OR_UNSUPPORTED
+
+For GitHub or source-project ZIP:
+- Inspect package.json and lockfile.
+- Identify the intended package manager from the repository's existing lockfile and scripts. Do not delete or replace lockfiles merely to force a build.
+- Use pinned dependencies and reproducible install/build commands.
+- Do not run untrusted build scripts on the production API host.
+- Build in an isolated, resource-limited build environment with restricted network access.
+- Do not expose production secrets, Supabase service-role keys, Gemini keys or worker secrets to build processes.
+- Record exact build command, toolchain versions, dependency lockfile hash and source commit/hash.
+- Fail if the build script is missing, fails, or produces no valid runtime entry point.
+- Do not invent build scripts or silently substitute a different game.
+
+For a prebuilt release:
+- Inspect it in an isolated workspace.
+- Verify its entry point and every referenced asset.
+- Do not run arbitrary code during static inspection.
+- Do not claim runtime compatibility until isolated QA actually executes it.
+
+PART 4 — BUILD A CANONICAL FLAT RELEASE PACKAGE
+Generate one canonical release artifact from the verified build output or verified prebuilt runtime.
+
+Example layout (adapt to actual runtime output; do not fabricate files):
+manifest.json
+index.html
+assets/
+js/
+css/
+LICENSE
+THIRD_PARTY_NOTICES.txt
+
+Rules:
+- Preserve correct relative paths and imports.
+- Include all required runtime assets.
+- Include required license and third-party notices only when their contents are verified.
+- Exclude .git, node_modules, caches, temporary files, source maps unless explicitly required, local environment files, credentials, private keys, development artifacts and unrelated archives.
+- Do not include the source ZIP or another ZIP inside the final ZIP.
+- Do not rename an outer source ZIP and claim it is a release.
+- Do not flatten directories in a way that breaks asset paths.
+- Ensure the final package has exactly one verified runtime root and one valid entry point.
+- Ensure archive size, file count and decompressed size stay within configured limits.
+
+For the 8-Ball Pool case, inspect the actual source and/or existing v1.3.0 release. Preserve the existing Three.js game, physics, PBR textures, camera modes, aiming controls, audio, AI difficulty, orientation options, matchmaking/private-room functionality and gameplay. Do not redesign or replace the game.
+
+PART 5 — CANONICAL MANIFEST v1.0
+Use the exact existing PlayCircle Manifest v1.0 schema from the repository. Do not invent a new schema.
+
+Populate only values verified from source/build/package:
+- package ID
+- version
+- display name
+- description
+- entry point
+- runtime
+- game category
+- permissions
+- allowed domains
+- license
+- dependencies
+- asset metadata
+- supported capabilities
+- build/source provenance where schema supports it.
+
+Validate schema server-side. Reject unknown unsafe permissions and undeclared network domains. Do not invent a license, allowed domain, permission, dependency or capability. If a field requires owner/Super Admin confirmation, mark it explicitly UNVERIFIED and keep the package blocked until confirmed.
+
+PART 6 — SHA-256 CHECKSUM AND EXTRACTION INVENTORY
+After safe extraction/build:
+- Generate SHA-256 for every packaged file.
+- Generate a canonical inventory with normalized relative path, file size, file type and SHA-256.
+- Verify manifest checksum and entry-point checksum.
+- Verify the inventory corresponds exactly to the final release archive contents.
+- Recompute and verify the final archive SHA-256.
+- Prevent inventory substitution, path aliasing and stale artifact reuse.
+- Bind checksums to the pipeline job and release version.
+- Never report checksum/inventory PASS if extraction did not complete or any file is missing.
+
+PART 7 — INVESTIGATE THE THREE AI CRITICAL/HIGH FINDINGS
+Retrieve the exact three findings from the existing quarantined package's AI review. Do not guess what they are.
+
+For each finding report:
+- finding ID and severity
+- exact file path and relevant location
+- evidence/snippet sufficient to identify the issue without exposing secrets
+- why it is dangerous
+- true positive, false positive or inconclusive
+- corrective action
+- regression test
+- post-fix review result.
+
+Fix genuine vulnerabilities in the source/build input and rebuild the package. For false positives, provide evidence and require the existing authorized review/approval process. Do not suppress, delete, downgrade or relabel findings merely to pass the gate. Any unresolved critical/high finding must continue blocking release.
+
+Inspect for secrets, embedded credentials, unsafe remote imports, obfuscated scripts, unexpected network calls, dynamic code loading, dangerous browser APIs, suspicious dependencies and license/policy violations.
+
+PART 8 — 10 REAL SECURITY SCANNERS
+Reuse the existing scanner worker and attestation implementation.
+
+Required scanners:
+1. ClamAV
+2. YARA
+3. Trivy
+4. OSV-Scanner
+5. ScanCode
+6. Syft
+7. Grype
+8. Gitleaks
+9. Semgrep
+10. FOSSology/Nomos
+
+Verify actual binary identity/version, configured rules/databases, real execution and exit codes. Keep the canonical Nomos/FOSSology strategy consistent across registry, worker, Dockerfile and readiness checks.
+
+- Scanner missing, timeout, error, stale database or invalid output must remain BLOCKED/FAIL.
+- Generate and validate HMAC-SHA256 attestations bound to worker ID, scanner ID, job ID, package checksum, scanner version, timestamp and nonce.
+- Reject forged, stale, mismatched and replayed attestations.
+- Never fabricate scanner PASS from binary presence, mocked output or static checks.
+- If external scanner infrastructure is unavailable, honestly report BLOCKED and keep publication blocked.
+
+PART 9 — ISOLATED QA WORKER
+Reuse the existing Playwright/Chromium QA worker.
+
+Verify:
+- non-root execution
+- isolated ephemeral browser contexts
+- CPU, memory and execution-time limits
+- SSRF/private-IP/localhost/cloud-metadata blocking
+- desktop and mobile viewports
+- JavaScript/runtime/console errors
+- failed requests and missing assets
+- browser cleanup
+- HMAC attestation
+- package checksum binding.
+
+Run real browser QA only when Chromium and the worker are actually available. A static test or mock must not be described as real browser execution. If unavailable, report BLOCKED and do not publish.
+
+PART 10 — 15 MANDATORY RELEASE GATES
+Re-run all 15 existing release gates after producing the final canonical artifact.
+
+Do not change gate semantics to force PASS. In particular verify:
+- upload integrity and checksum
+- ZIP structure/archive security
+- safe quarantined extraction
+- canonical manifest v1.0
+- file checksum/extraction inventory
+- dependency pinning and secret hygiene
+- 10-scanner security matrix
+- AI review with no blocking findings
+- isolated QA sandbox
+- runtime and host API compatibility
+- permissions and network allowlist
+- worker attestation
+- catalog ID reservation and semver monotonicity
+- release artifact integrity
+- server authorization and immutable audit trail.
+
+Use the actual repository's exact gate names/order if they differ from this descriptive list.
+
+If any mandatory gate is FAIL or BLOCKED, publication must remain blocked. Do not use force approval, direct database writes or UI-only status changes to bypass gates.
+
+PART 11 — REPAIR THE REUSABLE IMPORT WORKFLOW
+Fix the existing GitHub URL and direct ZIP import workflows so future imports behave consistently:
+
+GitHub URL or direct source ZIP
+→ source classification
+→ safe inspection
+→ isolated reproducible build (if source)
+→ canonical flat release ZIP
+→ manifest generation/validation
+→ SHA-256 inventory
+→ private quarantine
+→ 10 real scanners
+→ Gemini AI review
+→ isolated QA
+→ attestation verification
+→ all 15 release gates
+→ authorized Super Admin approval/auto-publish only when policy allows
+→ catalog visibility
+→ sandboxed launch
+→ immutable audit record.
+
+For prebuilt ZIP:
+Direct ZIP
+→ safe archive inspection/extraction
+→ verify runtime root/entry point
+→ manifest/inventory
+→ same quarantine/scanner/AI/QA/attestation/15-gate pipeline.
+
+Provide actionable UI errors: tell the Super Admin whether the input is a source project, prebuilt release, malformed archive, nested archive or missing build output. Show exact offending paths and remediation. Do not expose secrets or sensitive internal paths unnecessarily.
+
+PART 12 — REGRESSION AND SECURITY TESTS
+Add/update tests for:
+- GitHub source archive with nested release ZIP.
+- Direct valid flat release ZIP.
+- Direct source-project ZIP requiring isolated build.
+- Nested archive rejection.
+- Malformed/encrypted ZIP rejection.
+- Path traversal, symlink and duplicate path rejection.
+- GitHub redirect/SSRF/private-IP/metadata blocking.
+- Commit pinning and source provenance.
+- Reproducible build metadata.
+- Missing build script and failed build.
+- Missing index.html or broken relative asset.
+- Manifest schema invalid/unknown permissions.
+- Missing or mismatched per-file checksum.
+- Secret and unsafe remote import detection.
+- AI critical/high finding blocking.
+- Missing scanner/QA worker blocking.
+- Invalid/stale/replayed HMAC attestation blocking.
+- Cross-job artifact/checksum substitution prevention.
+- Duplicate publish prevention.
+- Existing 40-game catalog and 32 Super Admin module regression.
+
+Do not delete tests, weaken assertions or replace real checks with mocks while claiming live verification.
+
+PART 13 — PRESERVE PLAYCIRCLE INVARIANTS
+Preserve:
+- All 40 built-in games.
+- All 32 Super Admin modules.
+- Existing authentication, sessions and SUPER_ADMIN-only authorization.
+- Existing production Supabase project and staging project configuration.
+- 20% Creator / 5% Eligible User / 75% PlayCircle revenue split.
+- 90% Creator / 10% PlayCircle sponsorship split.
+- Bot exclusions from human analytics, creator metrics, monetization, rewards, referrals and leaderboards.
+- Live payments OFF.
+- AdMob cash payouts disabled.
+- Existing Android configuration; do not build a new APK.
+- Deferred 18+ DOB/audio-video-call issue; do not touch it.
+- Existing game IDs, routes, catalog, upload center and release/rollback flow.
+
+Do not run Production migrations, modify Production data/RLS, change Hostinger production variables, redirect live traffic, deploy or publish without explicit authorization.
+
+Do not request, print or expose the owner's GEMINI_API_KEY. Keep it server-side only. Do not create VITE_GEMINI_API_KEY.
+
+PART 14 — AVAILABLE TESTS AND HONEST LIMITATIONS
+Run all available:
+- npm run build
+- tsc --noEmit
+- npm run check:server
+- npm run test:server
+- npm test
+- package validator
+- ZIP security tests
+- import workflow tests
+- scanner static/fixture checks where binaries exist
+- QA real browser tests where Chromium exists
+- multi-server process tests
+- 40-game regression tests.
+
+If Docker, scanner binaries, Chromium, Redis, storage, Hostinger access or Gemini runtime credentials are unavailable, report the exact blocker. Do not spend money or provision paid services. Do not claim live deployment from local tests.
+
+PART 15 — FINAL REPORT
+Provide:
+1. Files changed.
+2. GitHub import result, repository URL, branch and pinned commit SHA (if GitHub input used).
+3. Direct ZIP import result (if file input used).
+4. Source-vs-prebuilt classification.
+5. Build command/toolchain and result (for source input).
+6. Final flat release file tree.
+7. Explicit confirmation that final ZIP contains no nested archive.
+8. Canonical manifest validation.
+9. Per-file SHA-256 inventory result.
+10. Exact three AI findings, evidence and resolution status.
+11. Each of the 15 release-gate results.
+12. Individual status/version and real execution evidence for all 10 scanners.
+13. Real QA browser execution evidence.
+14. Runtime/sandbox launch result.
+15. Remaining infrastructure blockers.
+16. Final release decision and rollback reference.
+
+Use only:
+PASS — actually verified.
+FAIL — actual check failed.
+BLOCKED — required infrastructure/permission unavailable.
+NOT TESTED — no valid test was performed.
+
+FINAL ACCEPTANCE
+Both GitHub URL imports and direct ZIP/file uploads must be supported by the same secure release workflow. A source archive must be built into a clean release; a prebuilt release must be validated as-is and repackaged safely if needed. The final artifact must be flat, have a valid manifest and complete checksums, pass all mandatory security/AI/QA/attestation gates, and launch in the existing sandbox.
+
+Never bypass security gates. Never fabricate scanner, Gemini, QA or production success. Do not publish until all mandatory gates pass and authorized Super Admin approval is obtained.

@@ -119,7 +119,7 @@ export function parseHostEnvelope(data: unknown): HostBridgeEnvelope | null {
   if (data.protocol !== 'playcircle-bridge') return null;
   if (typeof data.version !== 'string' || !data.version) return null;
   if (typeof data.type !== 'string' || !data.type) return null;
-  if (data.gameId !== GAME_ID && data.gameId !== '*') return null;
+  if (data.gameId !== GAME_ID) return null;
   if (typeof data.timestamp !== 'number' || !Number.isFinite(data.timestamp)) return null;
 
   try {
@@ -173,15 +173,27 @@ export function createDefaultAllowedOrigins(): string[] {
   const list: string[] = [];
   if (typeof window !== 'undefined') {
     try {
-      if (document.referrer) {
-        const refOrigin = new URL(document.referrer).origin;
-        if (refOrigin && refOrigin !== 'null') list.push(refOrigin);
-      }
       if (window.location.origin && window.location.origin !== 'null') {
         list.push(window.location.origin);
       }
+      if (typeof document !== 'undefined') {
+        const meta = document.querySelector('meta[name="playcircle-host-origins"]');
+        const raw = meta?.getAttribute('content') ?? '';
+        for (const entry of raw.split(',')) {
+          const trimmed = entry.trim();
+          if (!trimmed || trimmed === '*') continue;
+          try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+              list.push(parsed.origin);
+            }
+          } catch {
+            // ignore malformed meta origin entry
+          }
+        }
+      }
     } catch {
-      // ignore invalid referrer
+      // ignore invalid origin metadata
     }
   }
   return Array.from(new Set(list));

@@ -498,8 +498,8 @@ export class PoolScene3D {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
-    // Expose read-only diagnostic state for automated testing & inspection (no visible UI)
-    if (typeof window !== 'undefined') {
+    // Expose read-only diagnostic state only in local development builds
+    if (typeof window !== 'undefined' && import.meta.env.DEV) {
       Object.defineProperty(window, '__POOL_DEBUG__', {
         configurable: true,
         get: () => {
@@ -3173,7 +3173,7 @@ export class PoolScene3D {
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     dom.removeEventListener('webglcontextlost', this.onContextLostBound);
 
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && import.meta.env.DEV) {
       try {
         delete (window as unknown as Record<string, unknown>).__POOL_DEBUG__;
       } catch {

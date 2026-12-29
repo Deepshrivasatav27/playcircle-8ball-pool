@@ -1,36 +1,27 @@
 # Test & Release Gate Report — PlayCircle 8-Ball Pool v1.3.0
 
-## Automated Test Suite
+## Automated Checks Run in This Workspace
 
-Command: `node --import tsx --test src/game/*.test.ts`
+| Gate / Check | Command | Status | Result |
+| --- | --- | --- | --- |
+| TypeScript check | `npm run lint` (`tsc --noEmit`) | PASS | 0 errors |
+| Game unit tests | `node --import tsx --test src/game/*.test.ts` | PASS | 60/60 passed (includes new `hostBridge` wildcard & referrer tests) |
+| Package validator negative/positive tests | `node --test scripts/validate-game-package.test.mjs` | PASS | 11/11 passed |
+| Production build & flat release packager | `npm run build:release` | PASS | Outputs flat `release/playcircle-8ball-pool-v1.3.0.zip` (13 files) |
+| Release ZIP structure, manifest, asset, inventory & static security validator | `npm run validate:package` | PASS | All 6 validator gates passed |
 
-- **Total tests**: 59
-- **Passed**: 59
-- **Failed**: 0
-- **Skipped**: 0
-- **Suites covered**:
-  - `src/game/ai.test.ts` (AI difficulty behavior & legality)
-  - `src/game/aiming.test.ts` (aiming guide, clipping, rebound & power mapping)
-  - `src/game/hostBridge.test.ts` (origin validation, envelope bounds, URL sanitization, fail-closed auth, pause/resume/revoke)
-  - `src/game/multiplayerAdapter.test.ts` (room code regex, expiry, rate limiter, replay guard, fail-closed `SERVER_UNAVAILABLE`)
-  - `src/game/navigation.test.ts` (navigation state machine, back target, clean exits)
-  - `src/game/orientation.test.ts` (landscape/portrait resolution & safe no-op lock)
-  - `src/game/physics.test.ts` (collisions, cushions, English, follow/draw, pockets, determinism)
-  - `src/game/rules.test.ts` (8-ball break, open table, groups, fouls, early/legal 8-ball, ball-in-hand)
-  - `src/game/turnTimer.test.ts` (60s shot timer, idempotent timeout, pause/resume, race rejection)
+## PlayCircle Release Pipeline Gates Not Available Here
 
-## Static & Build Verification
+| Gate | Status | Reason |
+| --- | --- | --- |
+| PlayCircle Host Repo / Super Admin Pipeline | BLOCKED | Main PlayCircle platform host repository is not present in this workspace |
+| Exact 3 Quarantined AI Review Findings | BLOCKED | Quarantined AI review log is not present here |
+| Isolated QA Sandbox (Chromium/Playwright) | BLOCKED | Chromium, Playwright, and QA worker not installed/configured |
+| 10-Scanner Security Matrix (`clamscan`, `yara`, `trivy`, `osv-scanner`, `scancode`, `syft`, `grype`, `gitleaks`, `semgrep`, `nomos`) | BLOCKED | Scanner binaries not installed in this container |
+| Worker Attestation | BLOCKED | No attested external scanner/QA workers available |
+| Physical Android Device / WebView Testing | NOT TESTED | No physical Android device attached |
+| Live PlayCircle Backend & Multiplayer E2E | BLOCKED | Live backend/credentials unavailable; multiplayer adapter fails closed with `SERVER_UNAVAILABLE` |
 
-- **TypeScript (`tsc --noEmit`)**: PASS (0 errors)
-- **Production Build (`vite build`)**: PASS (`dist/index.html` and `dist/assets/` built with relative `./` base)
-- **Static Security Scan**: PASS (0 unsafe sinks, 0 hardcoded secrets, 0 wildcard `postMessage` calls)
+## Test Suites Covered (`src/game/*.test.ts`)
 
-## Tests Not Run in This Environment
-
-- Physical Android Chrome / Android WebView frame-rate & haptic device testing (no physical device attached).
-- Live PlayCircle Super Admin upload & live WebSocket multiplayer end-to-end tests (external PlayCircle backend/credentials not present in this workspace).
-
-## Status Classification
-
-- **Standalone / Local / AI / Host-Bridge-Ready HTML5 Sandbox Package**: PASS (all feasible gates verified).
-- **Live Online Multiplayer**: BLOCKED on external PlayCircle backend server & credentials (fails closed honestly with `SERVER_UNAVAILABLE`).
+- `ai.test.ts`, `aiming.test.ts`, `hostBridge.test.ts`, `multiplayerAdapter.test.ts`, `navigation.test.ts`, `orientation.test.ts`, `physics.test.ts`, `rules.test.ts`, `turnTimer.test.ts`

@@ -1,31 +1,34 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.0",
   "gameId": "playcircle-8ball-pool",
   "name": "PlayCircle 8-Ball Pool",
   "version": "1.3.0",
   "physicsVersion": "1.2.0",
+  "description": "Realistic 3D American 8-Ball Pool with deterministic physics, spin controls, dual cameras, five AI difficulties, local multiplayer, and full PlayCircle lobby integration.",
   "runtime": "HTML5_SANDBOX",
-  "entryPoint": "dist/index.html",
-  "assetsDir": "dist/assets",
+  "entryPoint": "index.html",
+  "assetsDir": "assets",
+  "permissions": [],
+  "allowedDomains": [],
+  "license": "MIT",
   "defaultOrientation": "landscape",
   "supportedOrientations": ["landscape", "portrait"],
   "minHostBridgeVersion": "1.0.0",
   "hostBridgeProtocol": "playcircle-bridge",
-  "requiredPermissions": [],
   "optionalCapabilities": ["vibrate", "audio", "localStorage"],
   "supportedModes": ["ai", "local_2p"],
   "onlineMultiplayerStatus": "ADAPTER_READY_BACKEND_REQUIRED",
   "languages": ["en", "hi"],
+  "capabilities": {
+    "offlineCapable": true,
+    "relativeAssetBase": true,
+    "externalNetworkRequests": false,
+    "selfContained": true,
+    "externalAudioOrModelDependencies": false
+  },
   "rollback": {
     "previousVersion": "1.2.0",
     "safeToRollback": true
   },
-  "buildMetadata": {
-    "builtAt": "2026-12-28",
-    "bundler": "vite",
-    "relativeAssetBase": "./",
-    "framework": "react-19-three-js",
-    "selfContained": true,
-    "externalAudioOrModelDependencies": false
-  }
+  "note": "Release archives produced by `npm run build:release` emit a canonical root `manifest.json` alongside `index.html`, `assets/`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `inventory.json`, and `SHA256SUMS.txt`."
 }

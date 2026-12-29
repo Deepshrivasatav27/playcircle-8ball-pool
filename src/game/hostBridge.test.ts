@@ -31,6 +31,7 @@ test('parseHostEnvelope validates protocol, gameId, timestamp, and payload bound
   assert.ok(parseHostEnvelope(valid));
   assert.equal(parseHostEnvelope({ ...valid, protocol: 'other' }), null);
   assert.equal(parseHostEnvelope({ ...valid, gameId: 'different-game' }), null);
+  assert.equal(parseHostEnvelope({ ...valid, gameId: '*' }), null);
   assert.equal(parseHostEnvelope({ ...valid, timestamp: NaN }), null);
   assert.equal(parseHostEnvelope({ ...valid, payload: 'x'.repeat(20_000) }), null);
   assert.equal(parseHostEnvelope(null), null);
@@ -170,4 +171,44 @@ test('PlayCircleHostBridge rejects untrusted origins and enforces authenticated 
   );
 
   bridge.dispose();
+});
+
+test('createDefaultAllowedOrigins ignores arbitrary document.referrer and honors explicit meta allowlist', async () => {
+  const { createDefaultAllowedOrigins } = await import('./hostBridge.ts');
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://sandbox.playcircle.example' },
+    };
+    (globalThis as Record<string, unknown>).document = {
+      referrer: 'https://evil-referrer.example/page',
+      querySelector: (selector: string) => {
+        if (selector === 'meta[name="playcircle-host-origins"]') {
+          return {
+            getAttribute: () => 'https://playcircle.app, *, javascript:alert(1), https://admin.playcircle.app/path',
+          };
+        }
+        return null;
+      },
+    };
+    const origins = createDefaultAllowedOrigins();
+    assert.deepEqual(origins, [
+      'https://sandbox.playcircle.example',
+      'https://playcircle.app',
+      'https://admin.playcircle.app',
+    ]);
+    assert.equal(origins.includes('https://evil-referrer.example'), false);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    if (prevDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
+  }
 });

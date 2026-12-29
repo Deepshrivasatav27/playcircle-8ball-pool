@@ -1,28 +1,41 @@
 # PlayCircle 8-Ball Pool (v1.3.0)
 
-Production-buildable 3D American 8-Ball Pool game built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Three.js**, packaged for PlayCircle Super Admin's isolated `HTML5_SANDBOX` runtime while remaining fully runnable standalone in any modern browser.
+Production-buildable 3D American 8-Ball Pool game built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Three.js**, packaged as a flat, self-contained `HTML5_SANDBOX` archive for PlayCircle Super Admin while remaining fully runnable standalone in any modern browser.
 
 ## Key Features
 
-- **3D Billiard Hall & Table**: Accurate 9-foot tournament proportions, woven worsted baize, K-66 rubber cushions, inlaid brass diamond sights, 16 glossy phenolic balls with quaternion rolling, composite wooden cue stick, procedural PBR textures, `RoomEnvironment` reflections, and 4 graphics quality tiers (`low`, `medium`, `high`, `ultra`) with software-WebGL protection.
-- **4 Camera Modes**: `Standard` (3D), `Precision` (close aiming), `Overhead` (top-down), and `Follow` (ball-follow tracking) with smooth exponential damping and responsive landscape/portrait framing.
-- **Aiming & Controls**: Direct drag aiming, vertical right-side gold fine-aim dial, vertical power meter, spin/English control pad, optional guideline/trajectory/bank-shot toggles, keyboard shortcuts (`Space`, `C`, `M`, `Esc`, `ArrowUp`/`ArrowDown`), and optional haptic feedback.
-- **Deterministic 240Hz Physics & Rules Engine**: Standard American 8-Ball rules covering break shots, open table, solids/stripes assignment, legal/illegal first contact, scratch, ball-in-hand, kitchen restrictions, no-rail fouls, combination shots, and legal/illegal 8-ball outcomes.
-- **60-Second Shot Timer**: Idempotent timeout handling, pause/resume support, browser-refresh deadline persistence, and server-offset clock hook for authoritative online sync.
-- **5 AI Difficulties**: `Beginner`, `Easy`, `Medium`, `Hard`, and `Expert` with distinct aim error, power error, spin, bank-shot, safety, and cue-positioning logic.
-- **Audio & Accessibility**: Procedural Web Audio SFX (cue strikes, ball clacks, cushion thumps, pocket drops, foul/win/defeat stings), optional synthesized lounge music ambience, master volume slider, haptic feedback toggle, reduced motion toggle, EN/HI localization, and color-independent numbered balls.
-- **PlayCircle Host Bridge**: Origin-validated, fail-closed `postMessage` adapter (`playcircle-bridge` v1.0.0) with standalone browser fallback.
-- **WebGL Safety**: Graceful unsupported-device fallback UI and full GPU geometry/material/texture cleanup on unmount.
+- **3D Billiard Hall & Table**: Tournament proportions, woven worsted baize, K-66 cushions, brass diamond sights, 16 phenolic balls with quaternion rolling, composite wooden cue stick, procedural PBR textures, and 4 graphics quality tiers (`low`, `medium`, `high`, `ultra`).
+- **4 Camera Modes**: `Standard` (3D), `Precision` (close aiming), `Overhead` (top-down), and `Follow` (ball-follow tracking) with responsive landscape/portrait framing.
+- **Aiming & Controls**: Direct drag aiming, fine-aim dial, vertical power meter, spin/English control pad, optional trajectory/bank-shot guides, keyboard shortcuts, and haptic feedback.
+- **Deterministic 240Hz Physics & Rules Engine**: Full American 8-Ball rules, 60-second shot timer with refresh-resistant deadlines, and 5 AI difficulties (`Beginner` to `Expert`).
+- **Audio, Accessibility & Localization**: Procedural Web Audio SFX, optional synthesized lounge ambience, master volume slider, reduced-motion mode, and EN/HI localization.
+- **PlayCircle Host Bridge (`playcircle-bridge` v1.0.0)**: Origin-validated, fail-closed `postMessage` adapter requiring exact `gameId` match and explicit allowlisted origins (`window.location.origin` or `<meta name="playcircle-host-origins">`).
+- **Offline / Zero External CDN Runtime**: Zero external font, script, audio, or model requests (`allowedDomains: []`).
 
-## Development & Build
+## Development, Build & Release Packaging
 
 ```bash
 npm install
-npm run lint          # TypeScript check (tsc --noEmit)
-node --import tsx --test src/game/*.test.ts
-npm run build         # Outputs relative-asset production bundle in dist/
+npm run lint                                        # TypeScript check (tsc --noEmit)
+node --import tsx --test src/game/*.test.ts         # Game unit tests (60 tests)
+node --test scripts/validate-game-package.test.mjs  # Package validator security tests (11 tests)
+npm run build:release                               # Builds flat release/playcircle-8ball-pool-v1.3.0.zip
+npm run validate:package                            # Validates ZIP security, manifest, assets, checksums
 ```
+
+### Release Package Layout (`release/playcircle-8ball-pool-v1.3.0.zip`)
+
+Built strictly flat (never nested inside `dist/` or committed into the repo root):
+
+- `index.html` (relative `./assets/...` references only)
+- `assets/` (bundled JS, CSS, avatars, and backdrops; excludes `assets/aistudio/` screenshots)
+- `manifest.json` (`HTML5_SANDBOX`, `entryPoint: "index.html"`, `permissions: []`, `allowedDomains: []`)
+- `inventory.json` (byte sizes, MIME types, and SHA-256 digests)
+- `SHA256SUMS.txt` (includes `inventory.json`)
+- `LICENSE` and `THIRD_PARTY_NOTICES.txt`
+
+> **Important:** Do not commit `.zip` files or `release/` into GitHub exports (both are ignored in `.gitignore`). Upload `release/playcircle-8ball-pool-v1.3.0.zip` directly in PlayCircle Super Admin or push the cleaned source repository without root archives.
 
 ## External Backend Status
 
-Local **AI** (5 levels) and **Local 2-Player (Pass & Play)** modes are fully working offline. **Online Random Matchmaking** and **Remote Friends Private Rooms** fail closed with honest `SERVER_UNAVAILABLE` status until connected to a live PlayCircle backend server (see `integration/API_CONTRACT.md`).
+Local **AI** (5 levels) and **Local 2-Player (Pass & Play)** modes work fully offline. **Online Matchmaking** and **Remote Friends Rooms** fail closed with `SERVER_UNAVAILABLE` until connected to a live PlayCircle backend server (see `integration/API_CONTRACT.md`).
